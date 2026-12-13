@@ -9,7 +9,7 @@ COPY internal ./internal
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w" -o /voice_agent ./cmd/voice_agent
 
 FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
-RUN apk add --no-cache ca-certificates tzdata && mkdir -p /var/lib/concierge && chown 10001:10001 /var/lib/concierge
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata && mkdir -p /var/lib/concierge && chown 10001:10001 /var/lib/concierge
 ENV TZ=Europe/Moscow
 COPY --from=builder /voice_agent /usr/local/bin/
 USER 10001:10001

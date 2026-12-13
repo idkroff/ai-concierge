@@ -5,6 +5,8 @@ import (
 	"math"
 	"net/url"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +15,7 @@ import (
 )
 
 type Config struct {
+	Public                                                            bool
 	TelegramProxyURL                                                  *url.URL
 	StateDir, TelegramAPIURL, TelegramLocalPort                       string
 	AccessCode                                                        string
@@ -47,6 +50,8 @@ func env(name, fallback string) string {
 	}
 	return fallback
 }
+
+var invitationCode = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 func Load() (*Config, error) {
 	_ = godotenv.Load()
@@ -115,6 +120,22 @@ func Load() (*Config, error) {
 	}
 	if c.AllowedUsers, err = ids("BOT_ALLOWED_USERS"); err != nil {
 		return nil, err
+	}
+	switch os.Getenv("BOT_PUBLIC") {
+	case "", "false":
+		if len(c.AllowedUsers) == 0 && c.AccessCode == "" {
+			return nil, fmt.Errorf("private bot requires BOT_ALLOWED_USERS or BOT_ACCESS_CODE")
+		}
+	case "true":
+		if len(c.AllowedUsers) != 0 || c.AccessCode != "" {
+			return nil, fmt.Errorf("BOT_PUBLIC conflicts with private access settings")
+		}
+		c.Public = true
+	default:
+		return nil, fmt.Errorf("BOT_PUBLIC must be true or false")
+	}
+	if c.AccessCode != "" && (!invitationCode.MatchString(c.AccessCode) || !filepath.IsAbs(c.StateDir)) {
+		return nil, fmt.Errorf("invalid BOT_ACCESS_CODE or missing absolute TG_STATE_DIR")
 	}
 	if c.AdminUsers, err = ids("BOT_ADMIN_USERS"); err != nil {
 		return nil, err

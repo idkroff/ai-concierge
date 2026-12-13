@@ -17,6 +17,7 @@ import (
 	"tg_bot/internal/domain/repo"
 	"tg_bot/internal/llm"
 	"tg_bot/internal/repo/ydb"
+	"tg_bot/internal/usecase"
 )
 
 // TestPilotBooking exercises an actual deployed voice service and YDB. Only the
@@ -73,21 +74,35 @@ func TestPilotBooking(t *testing.T) {
 		t.Fatal("unexpected usage before confirmation")
 	}
 	t.Logf("consent prompt verified in %v, no call reserved", time.Since(started))
-	c.press(t, uid, r.data["cf"])
-	session := h.session(uid)
-	loadUntil(t, 110*time.Second, func() bool { session.Lock(); defer session.Unlock(); return session.call == nil })
-	// The account is synthetic and the service can only dial a test line here.
-	result, _ := api.last(uid)
-	api.mu.Lock()
-	for _, response := range api.replies[uid] {
-		if strings.Contains(response.text, "Звонок завершён") {
-			t.Log("synthetic test line transcript", response.text)
+	confirm := func(r loadReply, expected string) {
+		t.Helper()
+		if !strings.Contains(r.text, dest) || r.data["cf"] == "" {
+			t.Fatal("wrong test line or missing confirmation")
 		}
+		session := h.session(uid)
+		session.Lock()
+		safe := session.Task != nil && session.Task.Booking.Phone == dest && session.Task.UserID == uid
+		session.Unlock()
+		if !safe {
+			t.Fatal("test destination mismatch")
+		}
+		_, start := api.last(uid)
+		c.press(t, uid, r.data["cf"])
+		loadUntil(t, 110*time.Second, func() bool { session.Lock(); defer session.Unlock(); return session.call == nil })
+		result, _ := api.last(uid)
+		api.mu.Lock()
+		for _, response := range api.replies[uid][start:] {
+			if strings.Contains(response.text, "Звонок завершён") {
+				t.Log("synthetic test line transcript", response.text)
+			}
+		}
+		api.mu.Unlock()
+		if !strings.Contains(result.text, expected) || strings.Contains(result.text, "Не удалось") {
+			t.Fatalf("expected %q, got %q", expected, result.text)
+		}
+		t.Log("verified", expected)
 	}
-	api.mu.Unlock()
-	if !strings.Contains(result.text, "подтверждена") || strings.Contains(result.text, "Не удалось") {
-		t.Fatalf("test booking not confirmed: %s", result.text)
-	}
+	confirm(r, "подтверждена")
 	if n, e := store.Calls.GetTodayCount(ctx, uid); e != nil || n != 1 {
 		t.Fatal("invalid daily call count")
 	}
@@ -104,7 +119,28 @@ func TestPilotBooking(t *testing.T) {
 	if n, e := store.Calls.GetTodayCount(ctx, uid); e != nil || n != 1 {
 		t.Fatal("another call was debited")
 	}
-	warning := c.message("/forget", "Активных броней: 1")
+	wantActive := "1"
+	switch os.Getenv("PILOT_TEST_MODE") {
+	case "changes":
+		confirm(c.message("Перенеси встречу в ресторане на час позже", "19:00 → 20:00"), "20:00")
+		details := c.message("/bookings", "20:00")
+		c.click(details.data["bk"], "19:00 → 20:00")
+		confirm(c.message("Отмени завтрашнюю бронь", "Отменить бронь"), "Бронь отменена")
+		c.message("/bookings", "Активных броней нет")
+		c.message("Как в прошлый раз в Соснах на завтра в 19:00", usecase.LimitText)
+		if n, e := store.Calls.GetTodayCount(ctx, uid); e != nil || n != 3 {
+			t.Fatal("bad quota after reschedule and cancellation")
+		}
+		wantActive = "0"
+	case "repeat":
+		confirm(c.message("Забронируй как в прошлый раз в Соснах на завтра в 19:00", "2 гостя"), "подтверждена")
+		c.message("Перенеси бронь на час позже", "Какую бронь?")
+		if n, e := store.Calls.GetTodayCount(ctx, uid); e != nil || n != 2 {
+			t.Fatal("bad quota after repeat")
+		}
+		wantActive = "2"
+	}
+	warning := c.message("/forget", "Активных броней: "+wantActive)
 	c.click(warning.data["fa"], "Память очищена")
 	c.message("/memory", "ничего")
 	c.message("/bookings", "Активных броней нет")

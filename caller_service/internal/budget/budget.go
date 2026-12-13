@@ -33,7 +33,8 @@ var (
 const TestNumber = "70000000000"
 const ProbeNumber = "70000000001"
 
-func ValidNumber(s string) bool { return s == TestNumber || s == ProbeNumber || Phone.MatchString(s) }
+func IsTestNumber(s string) bool { return s == TestNumber || s == ProbeNumber }
+func ValidNumber(s string) bool  { return IsTestNumber(s) || Phone.MatchString(s) }
 
 func FromEnv() (Limits, error) {
 	cfg := Limits{Dir: os.Getenv("CALL_STATE_DIR"), Numbers: os.Getenv("CALL_ALLOWED_NUMBERS"), DailyCalls: 10, DailyParses: 40, TotalCalls: 100, TotalParses: 200, TotalSearches: 30, TotalSeconds: 12000, MaxSeconds: 120, Concurrency: 2}
@@ -88,10 +89,11 @@ type ledger struct {
 }
 
 type Guard struct {
-	mu     sync.Mutex
-	cfg    Limits
-	lock   *os.File
-	active int
+	testBusy bool
+	mu       sync.Mutex
+	cfg      Limits
+	lock     *os.File
+	active   int
 }
 
 func Open(cfg Limits) (*Guard, error) {
@@ -202,6 +204,10 @@ func (g *Guard) Reserve(id, number string) (func(), error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	c := g.cfg
+	test := IsTestNumber(number)
+	if test && g.testBusy {
+		return nil, ErrDenied
+	}
 	if number == ProbeNumber && !c.Probe || !request.MatchString(id) || !ValidNumber(number) || (c.Numbers != "*" && !strings.Contains(","+c.Numbers+",", ","+number+",")) || g.active >= c.Concurrency {
 		return nil, ErrDenied
 	}
@@ -220,5 +226,15 @@ func (g *Guard) Reserve(id, number string) (func(), error) {
 		return nil, e
 	}
 	g.active++
-	return sync.OnceFunc(func() { g.mu.Lock(); g.active--; g.mu.Unlock() }), nil
+	if test {
+		g.testBusy = true
+	}
+	return sync.OnceFunc(func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.active--
+		if test {
+			g.testBusy = false
+		}
+	}), nil
 }

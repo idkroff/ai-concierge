@@ -34,7 +34,7 @@ func probe() error {
 	if !c.Ready(ctx) {
 		return errors.New("AMI unavailable")
 	}
-	s, err := c.Dial(ctx, budget.TestNumber, 15)
+	s, err := c.Dial(ctx, budget.TestNumber, 15, "")
 	if err != nil {
 		return err
 	}

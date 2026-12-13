@@ -1,6 +1,6 @@
 [probe-in]
 exten => 202,1,GotoIf($["${CHANNEL(endpoint)}" != "probe-in"]?reject)
  same => n,GotoIf($[${REGEX("^(201|${SIP_USER})$" ${CALLERID(num)})} != 1]?reject)
- same => n,GotoIf($[${LEN(${CHANNELS(^PJSIP/probe-out-)})} = 0]?reject)
+ same => n,Set(TEST_SOURCE=${CHANNELS(^PJSIP/probe-out-)})
  same => n,Goto(play-test,s,1)
  same => n(reject),Hangup(21)

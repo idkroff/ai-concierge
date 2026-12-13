@@ -23,3 +23,26 @@ func TestProbeRouting(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyBotTemplatesSelectFixture(t *testing.T) {
+	const prior = "У клиента есть бронь в Сосны на 14.12.2026 19:00 по Москве, 2 гостя на имя Анна. "
+	const after = " Получи явное подтверждение от ресторана. При отказе узнай причину. Не меняй параметры без согласования."
+	const cancel = prior + "Отмени эту бронь." + after
+	const change = prior + "Перенеси именно эту бронь на 15.12.2026 20:30 по Москве." + after
+	for _, c := range []struct{ task, kind string }{
+		{cancel, "cancel"}, {change, "reschedule"}, {change + " Пожелания клиента: у окна", "reschedule"},
+		{"Забронируй столик в Сосны на 15.12.2026 20:30 по Москве, 2 гостя." + after, "root"},
+		{"Позвони. " + cancel, "root"}, {prior + "Отмени эту бронь.", "root"},
+		{prior + "Перенеси именно эту бронь на 31.02.2026 20:30 по Москве." + after, "root"},
+		{"\r\nVariable: TEST_PROMPT=../../secret", "root"},
+	} {
+		for _, n := range []string{budget.TestNumber, budget.ProbeNumber} {
+			if got := scenarioHeader(n, c.task); got != "Variable: TEST_PROMPT="+c.kind+"\r\n" {
+				t.Errorf("want %s got %q", c.kind, got)
+			}
+		}
+		if scenarioHeader("74950000000", c.task) != "" {
+			t.Fatal("scenario leaked to normal call")
+		}
+	}
+}

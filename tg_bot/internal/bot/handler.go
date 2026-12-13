@@ -2,8 +2,6 @@ package bot
 
 import (
 	"context"
-	"crypto/sha256"
-	"crypto/subtle"
 	"log"
 	"regexp"
 	"strings"
@@ -81,20 +79,6 @@ func (h *Handler) Register(b *tele.Bot) {
 	if err := b.SetCommands(commands); err != nil {
 		log.Println("telegram: command registration failed")
 	}
-}
-
-func (h *Handler) allowed(uid int64, code string) bool {
-	if h.cfg.AllowedUsers[uid] {
-		return true
-	}
-	if h.cfg.AccessCode == "" {
-		return len(h.cfg.AllowedUsers) == 0
-	}
-	if h.invited.Load() == uid {
-		return true
-	}
-	got, want := sha256.Sum256([]byte(code)), sha256.Sum256([]byte(h.cfg.AccessCode))
-	return subtle.ConstantTimeCompare(got[:], want[:]) == 1 && (h.invited.CompareAndSwap(0, uid) || h.invited.Load() == uid)
 }
 
 func (h *Handler) help() string {

@@ -2,10 +2,12 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	tele "gopkg.in/telebot.v3"
 	"tg_bot/config"
 )
 
@@ -55,6 +58,8 @@ func TestTelegramTunnelConfiguration(t *testing.T) {
 		t.Setenv(key, "")
 	}
 	t.Setenv("MEMORY_ENABLED", "false")
+	t.Setenv("BOT_PUBLIC", "true")
+	t.Setenv("BOT_ACCESS_CODE", "")
 	for _, bad := range []string{"0", "-1", "18443:443", "65536", " 80", "0001", "443 "} {
 		t.Setenv("TELEGRAM_LOCAL_PORT", bad)
 		if _, err := config.Load(); err == nil {
@@ -80,6 +85,8 @@ func TestTelegramProxyConfiguration(t *testing.T) {
 		t.Setenv(key, "")
 	}
 	t.Setenv("MEMORY_ENABLED", "false")
+	t.Setenv("BOT_PUBLIC", "true")
+	t.Setenv("BOT_ACCESS_CODE", "")
 	const proxy = "http://test:unpublished@127.0.0.1:8080"
 	t.Setenv("TELEGRAM_PROXY_URL", proxy)
 	cfg, err := config.Load()
@@ -151,5 +158,79 @@ func TestTelegramProxyUsesConnectWithoutLeakingTargetPath(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("proxy did not receive CONNECT")
+	}
+}
+
+func TestPrivateBotConfig(t *testing.T) {
+	for _, key := range []string{"BOT_TOKEN", "YDB_DSN", "CALLER_AUTH_TOKEN"} {
+		t.Setenv(key, "fake")
+	}
+	for _, key := range []string{"BOT_ACCESS_CODE", "BOT_ALLOWED_USERS", "BOT_ADMIN_USERS", "TELEGRAM_PROXY_URL", "TELEGRAM_API_URL", "TELEGRAM_LOCAL_PORT", "CALLER_SERVICE_URL", "TG_STATE_DIR"} {
+		t.Setenv(key, "")
+	}
+	t.Setenv("MEMORY_ENABLED", "false")
+	for _, disabled := range []string{"", "false", "1", "TRUE", "whatever"} {
+		t.Setenv("BOT_PUBLIC", disabled)
+		if _, err := config.Load(); err == nil {
+			t.Fatal("unconfigured access accepted")
+		}
+	}
+	t.Setenv("BOT_PUBLIC", "true")
+	if c, err := config.Load(); err != nil || !c.Public {
+		t.Fatal("public opt-in rejected")
+	}
+	t.Setenv("BOT_ALLOWED_USERS", "100")
+	if _, err := config.Load(); err == nil {
+		t.Fatal("contradictory access rules accepted")
+	}
+	t.Setenv("BOT_PUBLIC", "false")
+	if c, err := config.Load(); err != nil || !c.AllowedUsers[100] {
+		t.Fatal("allowlist rejected")
+	}
+	t.Setenv("BOT_ALLOWED_USERS", "")
+	t.Setenv("BOT_ACCESS_CODE", "synthetic-invite")
+	if _, err := config.Load(); err == nil {
+		t.Fatal("volatile invite accepted")
+	}
+	t.Setenv("TG_STATE_DIR", t.TempDir())
+	if _, err := config.Load(); err != nil {
+		t.Fatal("private invitation rejected")
+	}
+	t.Setenv("BOT_ACCESS_CODE", "invalid invitation")
+	if _, err := config.Load(); err == nil || strings.Contains(err.Error(), "invalid invitation") {
+		t.Fatal("invalid deep link or exposed credential")
+	}
+}
+
+func TestTelebotDoesNotLogSecretsOnNetworkFailure(t *testing.T) {
+	var buf bytes.Buffer
+	out := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(out)
+	settings := telegramSettings(&config.Config{BotToken: "synthetic-token"})
+	if settings.Verbose || settings.OnError == nil || settings.Client.Timeout <= settings.Poller.(*tele.LongPoller).Timeout || settings.Client.Timeout > 15*time.Second {
+		t.Fatal("unsafe bot client settings")
+	}
+	settings.Offline = true
+	tr := settings.Client.Transport.(*http.Transport)
+	tr.DialContext = func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("synthetic proxy credential")
+	}
+	b, err := tele.NewBot(settings)
+	if err != nil {
+		t.Fatal("failed to create offline bot")
+	}
+	_, err = b.Raw("getMe", map[string]string{"payload": "synthetic-private-message"})
+	if err == nil {
+		t.Fatal("expected transport error")
+	}
+	b.OnError(err, nil)
+	for _, secret := range []string{"synthetic", "https://", "api.telegram.org", "/bot"} {
+		if strings.Contains(buf.String(), secret) {
+			t.Fatal("sensitive network error in log")
+		}
+	}
+	if !strings.Contains(buf.String(), "telegram: request failed") {
+		t.Fatal("missing generic error log")
 	}
 }

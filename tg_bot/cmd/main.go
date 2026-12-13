@@ -24,6 +24,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("load config: %v", err)
 	}
+	if err := bot.CheckInviteStore(cfg); err != nil {
+		log.Fatal("unable to open protected invitation store")
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var model usecase.Model
@@ -51,11 +54,7 @@ func main() {
 		}
 		store.Calls = ledger
 	}
-	b, err := tele.NewBot(tele.Settings{URL: cfg.TelegramAPIURL,
-		Token: cfg.BotToken, Poller: &tele.LongPoller{Timeout: 3 * time.Second},
-		Client:  telegramClient(cfg.TelegramLocalPort, cfg.TelegramProxyURL),
-		OnError: func(error, tele.Context) { log.Println("telegram: request failed") },
-	})
+	b, err := tele.NewBot(telegramSettings(cfg))
 	if err != nil {
 		log.Fatal("unable to initialize Telegram bot")
 	}
@@ -73,4 +72,14 @@ func main() {
 	b.Stop()
 	h.Wait()
 	log.Println("bot stopped")
+}
+
+func telegramSettings(cfg *config.Config) tele.Settings {
+	// net/http errors contain the complete request URL, including the bot token.
+	// Never forward the original error or the Telegram update to the logger.
+	return tele.Settings{URL: cfg.TelegramAPIURL,
+		Token: cfg.BotToken, Poller: &tele.LongPoller{Timeout: 3 * time.Second},
+		Client:  telegramClient(cfg.TelegramLocalPort, cfg.TelegramProxyURL),
+		OnError: func(error, tele.Context) { log.Println("telegram: request failed") },
+	}
 }

@@ -69,7 +69,7 @@ func (s *CallService) run(ctx context.Context, c Call) (string, error) {
 	c.stats.event("session.updated")
 	emit(events.NewYandexConnected(c.ID))
 	emit(events.NewYandexSessionReady(c.ID))
-	session, err := s.PBX.Dial(ctx, c.Phone, s.Config.Limits.MaxSeconds)
+	session, err := s.PBX.Dial(ctx, c.Phone, s.Config.Limits.MaxSeconds, c.Task)
 	if err != nil {
 		return "", errors.New("asterisk")
 	}

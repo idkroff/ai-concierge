@@ -1,5 +1,5 @@
 FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
-RUN apk add --no-cache asterisk asterisk-sample-config asterisk-sounds-en gettext \
+RUN apk upgrade --no-cache && apk add --no-cache asterisk asterisk-sample-config asterisk-sounds-en gettext \
     && addgroup -g 10002 voice && adduser -S -D -H -u 10002 -G voice voice \
     && mkdir -p /var/run/asterisk /var/log/asterisk /var/spool/asterisk /var/lib/asterisk/moh /var/lib/asterisk/keys \
     && chown -R voice:voice /var/cache/asterisk /etc/asterisk /var/run/asterisk /var/log/asterisk /var/spool/asterisk /var/lib/asterisk \

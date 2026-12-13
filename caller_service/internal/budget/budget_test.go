@@ -103,3 +103,33 @@ func TestWildcardCannotEnableProbe(t *testing.T) {
 		t.Fatal("probe activated by wildcard")
 	}
 }
+
+func TestOneTestLineAtATime(t *testing.T) {
+	cfg := Limits{Dir: t.TempDir(), Numbers: "*", Probe: true, Concurrency: 3, MaxSeconds: 120, TotalSeconds: 360, DailyCalls: 3, TotalCalls: 3}
+	guard, e := Open(cfg)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer guard.Close()
+	release, e := guard.Reserve("booking-1", TestNumber)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = guard.Reserve("booking-2", ProbeNumber); !errors.Is(e, ErrDenied) {
+		t.Fatal("both tests admitted")
+	}
+	ordinary, e := guard.Reserve("booking-3", "74950000000")
+	if e != nil {
+		t.Fatal("ordinary call blocked", e)
+	}
+	ordinary()
+	if _, e = guard.Reserve("booking-2", ProbeNumber); !errors.Is(e, ErrDenied) {
+		t.Fatal("test lock released by another call")
+	}
+	release()
+	probe, e := guard.Reserve("booking-2", ProbeNumber)
+	if e != nil {
+		t.Fatal("denied test had consumed budget", e)
+	}
+	defer probe()
+}

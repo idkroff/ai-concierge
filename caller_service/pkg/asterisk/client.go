@@ -254,7 +254,7 @@ func destination(phone string) string {
 	}
 	return "PJSIP/" + phone + "@zvonok"
 }
-func (c *Client) Dial(ctx context.Context, phone string, seconds int) (*Session, error) {
+func (c *Client) Dial(ctx context.Context, phone string, seconds int, task string) (*Session, error) {
 	target := destination(phone)
 	if target == "" || seconds < 1 || seconds > 300 {
 		return nil, errors.New("invalid call")
@@ -269,7 +269,7 @@ func (c *Client) Dial(ctx context.Context, phone string, seconds int) (*Session,
 	c.pending.Store(id, s)
 	conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 	if e = ctx.Err(); e == nil {
-		_, e = fmt.Fprintf(conn, "Action: Originate\r\nActionID: %s\r\nChannelId: %s\r\nChannel: %s\r\nContext: audiosocket\r\nExten: s\r\nPriority: 1\r\nTimeout: 25000\r\nAsync: yes\r\nVariable: SESSION_ID=%s\r\nVariable: LIMIT_SECONDS=%d\r\n\r\n", id, id, target, id, seconds)
+		_, e = fmt.Fprintf(conn, "Action: Originate\r\nActionID: %s\r\nChannelId: %s\r\nChannel: %s\r\nContext: audiosocket\r\nExten: s\r\nPriority: 1\r\nTimeout: 25000\r\nAsync: yes\r\nVariable: SESSION_ID=%s\r\nVariable: LIMIT_SECONDS=%d\r\n%s\r\n", id, id, target, id, seconds, scenarioHeader(phone, task))
 	}
 	if e != nil {
 		c.pending.Delete(id)
