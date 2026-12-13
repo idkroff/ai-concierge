@@ -3,42 +3,35 @@ package handlers
 import (
 	"context"
 	"encoding/json"
-	"log"
 	"net/http"
+	"strings"
 	"time"
 
+	"concierge/internal/budget"
 	"concierge/internal/events"
-	"concierge/internal/parser"
+	"concierge/internal/models"
 	"concierge/internal/service"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 )
 
-var wsUpgrader = websocket.Upgrader{
-	ReadBufferSize:  1024,
-	WriteBufferSize: 1024,
-	CheckOrigin:     func(*http.Request) bool { return true },
-}
+var wsUpgrader = websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return r.Header.Get("Origin") == "" }}
 
-// WSHandler обрабатывает WebSocket: приём команд и поток событий.
+type Runner interface {
+	HandleCall(context.Context, service.Call)
+}
 type WSHandler struct {
-	callService *service.CallService
-	parser      *parser.Parser
+	Service Runner
+	Budget  *budget.Guard
 }
 
-func NewWSHandler(callService *service.CallService, p *parser.Parser) *WSHandler {
-	return &WSHandler{callService: callService, parser: p}
-}
-
-// ClientMessage — команда от клиента.
 type ClientMessage struct {
-	Action      string `json:"action"`
-	PhoneNumber string `json:"phone_number"`
-	Text        string `json:"text"` // сырое сообщение или контекст задачи
-	Interactive bool   `json:"interactive"`
-
-	// Для action == "clarification.response"
+	Action          string `json:"action"`
+	RequestID       string `json:"request_id"`
+	PhoneNumber     string `json:"phone_number"`
+	Text            string `json:"text"`
+	Interactive     bool   `json:"interactive"`
 	CallID          string `json:"call_id"`
 	ClarificationID string `json:"clarification_id"`
 	Response        string `json:"response"`
@@ -47,65 +40,60 @@ type ClientMessage struct {
 func (h *WSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
 	if err != nil {
-		log.Printf("[ws] upgrade: %v", err)
 		return
 	}
 	defer conn.Close()
-
+	conn.SetReadLimit(32768)
 	emitter := events.NewWSEmitter(conn)
 	emitter.Emit(events.NewWSConnected())
-
-	for {
-		_, data, err := conn.ReadMessage()
-		if err != nil {
-			if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	var m ClientMessage
+	if conn.ReadJSON(&m) != nil || m.Action != "start_call" || strings.TrimSpace(m.Text) == "" || len(m.Text) > 16384 {
+		emitter.Emit(events.NewCallError("", "Некорректная заявка", "validation"))
+		return
+	}
+	task, ok := models.PrepareTask(m.Text)
+	if !ok {
+		emitter.Emit(events.NewCallError("", "Проверьте поручение и имя клиента. Помощник всегда сообщает свою роль.", "validation"))
+		return
+	}
+	release, err := h.Budget.Reserve(m.RequestID, m.PhoneNumber)
+	if err != nil {
+		emitter.Emit(events.NewCallError("", "Заявка уже принята, номер запрещён или исчерпан лимит", "policy"))
+		return
+	}
+	defer release()
+	conn.SetReadDeadline(time.Time{})
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	id := uuid.NewString()
+	answers := make(chan service.Answer, 4)
+	// A connection owns exactly one call. Disconnecting cancels both WSS and AMI.
+	go func() {
+		defer cancel()
+		for {
+			_, b, err := conn.ReadMessage()
+			if err != nil {
 				return
 			}
-			log.Printf("[ws] read: %v", err)
-			return
-		}
-
-		var msg ClientMessage
-		if err := json.Unmarshal(data, &msg); err != nil {
-			emitter.Emit(events.NewCallError("", "invalid JSON", "ws"))
-			continue
-		}
-
-		if msg.Action == "clarification.response" {
-			// Ответ клиента на доуточнение во время звонка — доставляем в живой звонок.
-			log.Printf("[ws] <- clarification.response call=%s clar=%s resp=%q", msg.CallID, msg.ClarificationID, msg.Response)
-			h.callService.DeliverClarification(msg.CallID, msg.Response)
-			continue
-		}
-
-		if msg.Action == "start_call" {
-			phoneNumber := msg.PhoneNumber
-			callContext := msg.Text
-
-			if phoneNumber == "" {
-				if msg.Text == "" {
-					emitter.Emit(events.NewCallError("", "phone_number or text required", "ws"))
-					continue
-				}
-				ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-				parsed, err := h.parser.Parse(ctx, msg.Text)
-				cancel()
-				if err != nil {
-					log.Printf("[ws] parse error: %v", err)
-					emitter.Emit(events.NewCallError("", "failed to parse text: "+err.Error(), "ws"))
-					continue
-				}
-				phoneNumber = parsed.PhoneNumber
-				callContext = parsed.Context
-			}
-
-			if len(phoneNumber) != 11 {
-				emitter.Emit(events.NewCallError("", "invalid phone_number (11 digits)", "ws"))
+			var cmd ClientMessage
+			if json.Unmarshal(b, &cmd) != nil || cmd.CallID != id {
 				continue
 			}
-
-			callID := uuid.New().String()
-			go h.callService.HandleCall(callID, phoneNumber, callContext, msg.Interactive, emitter)
+			switch cmd.Action {
+			case "cancel_call":
+				return
+			case "clarification.response":
+				if cmd.ClarificationID == "" || !models.PermittedText(cmd.Response) || len(cmd.Response) > 4096 {
+					continue
+				}
+				select {
+				case answers <- service.Answer{ID: cmd.ClarificationID, Text: cmd.Response}:
+				case <-ctx.Done():
+					return
+				}
+			}
 		}
-	}
+	}()
+	h.Service.HandleCall(ctx, service.Call{ID: id, Phone: m.PhoneNumber, Task: task, Interactive: m.Interactive, Answers: answers, Emitter: emitter})
 }

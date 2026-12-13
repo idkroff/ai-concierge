@@ -1,0 +1,34 @@
+-- Read-only checks on the events table. Pass an exclusive upper time bound.
+DECLARE $from AS Timestamp;
+DECLARE $to AS Timestamp;
+
+$window = (
+ SELECT event_id, ts, user_key, event_type, task_id, task_type, booking_id
+ FROM events WHERE ts >= $from AND ts < $to
+);
+
+-- G-1. Empty result expected. Matching by task alone can mask another user's call.
+$confirmed = (
+ SELECT user_key, task_id, MIN(ts) AS confirmed_at
+ FROM $window
+ WHERE event_type = 'task_confirmed'u AND task_id IS NOT NULL AND task_id != ''u
+ GROUP BY user_key, task_id
+);
+
+SELECT s.event_id AS call_event, s.task_type AS task_type, s.ts AS started_at
+FROM $window AS s LEFT JOIN $confirmed AS c
+ ON s.user_key = c.user_key AND s.task_id = c.task_id
+WHERE s.event_type = 'call_started'u AND (c.confirmed_at IS NULL OR c.confirmed_at >= s.ts);
+
+-- In addition to chronological ordering, identify multiple starts for one task.
+SELECT task_id, COUNT(*) AS starts
+FROM $window WHERE event_type = 'call_started'u
+GROUP BY user_key, task_id HAVING COUNT(*) > 1;
+
+-- FR-22 coverage. No raw user identifier is returned by these queries.
+SELECT event_type, COUNT(*) AS events_count
+FROM $window GROUP BY event_type ORDER BY event_type;
+
+-- The two columns form a checklist for independent manual G-1 review.
+SELECT DISTINCT task_id, task_type FROM $window WHERE event_type = 'task_confirmed'u
+ AND task_type IN ('reschedule'u,'cancel'u);

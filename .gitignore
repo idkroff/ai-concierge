@@ -11,3 +11,10 @@ override.tf.json
 *_override.tf
 *_override.tf.json
 *.code-workspace
+/.local/
+**/.env
+**/.env.*
+!**/.env.example
+*.tfvars.json
+*.tfplan
+!infra/pilot/.terraform.lock.hcl

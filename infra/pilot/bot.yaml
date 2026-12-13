@@ -1,0 +1,63 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: concierge
+  name: tg-bot
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: concierge-bot
+  template:
+    metadata:
+      labels:
+        app: concierge-bot
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: bot
+          image: concierge/tg-bot:pilot
+          imagePullPolicy: Never
+          envFrom:
+            - secretRef:
+                name: bot-config
+          env:
+            - {name: CALLER_SERVICE_URL, value: "ws://127.0.0.1:8080"}
+            - {name: MEMORY_ENABLED, value: "true"}
+            - {name: LLM_MEMORY_MODEL_URI, value: "gpt://$(YC_FOLDER_ID)/aliceai-llm-flash"}
+            - {name: TG_STATE_DIR, value: /var/lib/concierge}
+            - {name: LLM_STATE_DIR, value: /var/lib/concierge}
+            - {name: LLM_TOTAL_LIMIT, value: "850"}
+            - {name: BOT_READY_FILE, value: /run/bot/ready}
+          readinessProbe:
+            exec:
+              command: ["test", "-s", "/run/bot/ready"]
+            periodSeconds: 4
+            timeoutSeconds: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {memory: 128Mi, cpu: 100m}
+            limits: {memory: 512Mi, cpu: "1"}
+          volumeMounts:
+            - name: health
+              mountPath: /run/bot
+            - name: state
+              mountPath: /var/lib/concierge
+      volumes:
+        - name: health
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: state
+          hostPath: {path: /var/lib/concierge/bot, type: Directory}

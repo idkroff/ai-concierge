@@ -2,502 +2,364 @@ package bot
 
 import (
 	"context"
-	"fmt"
-	"html"
+	"crypto/sha256"
+	"crypto/subtle"
 	"log"
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	tele "gopkg.in/telebot.v3"
+
+	"tg_bot/config"
 	"tg_bot/internal/domain/entity"
 	"tg_bot/internal/domain/repo"
+	"tg_bot/internal/repo/quota"
 	"tg_bot/internal/usecase"
-
-	tele "gopkg.in/telebot.v3"
 )
 
-const (
-	callbackConfirm = "confirm"
-	callbackCancel  = "cancel"
-
-	handlerTimeout = 30 * time.Second
-
-	maxMessageLen = 3800
-
-	dailyCallLimit = 3
-
-	askPhoneText = "Привет! Я ИИ-консьерж — звоню по вашим рутинным задачам за вас.\n\nЧтобы начать, поделитесь своим номером телефона — нажмите кнопку ниже."
-	readyText    = "Готов звонить 🙌\n\nНапишите, кому и зачем нужно позвонить, например:\n<i>тануки на таганской забронируй столик на 19:00</i>\nили\n<i>+7 495 739-00-33 узнай часы работы</i>\n\nИмя, от которого я звоню, можно задать командой /name."
-	limitText    = "Достигнут дневной лимит звонков (3). Попробуйте завтра 🌙"
-)
-
-var nonDigitRe = regexp.MustCompile(`\D`)
-
-// номера (11 цифр) с доступом к /droplimits
-var droplimitsWhitelist = map[string]bool{
-	"79914043003": true,
-}
+const askPhoneText = "Привет! Я ИИ-консьерж. Звоню по поручению, бронирую столики и помогаю менять планы. Для начала поделитесь своим номером телефона кнопкой ниже."
 
 type Handler struct {
-	callUC    *usecase.CallUsecase
-	userUC    *usecase.UserUsecase
-	usedCalls repo.UsedCallsRepository
-	ctx       context.Context
-
-	mu      sync.Mutex
-	pending map[int64]*pendingClarification
+	ctx      context.Context
+	cfg      *config.Config
+	store    *repo.Store
+	users    *usecase.UserUsecase
+	booking  *usecase.BookingUsecase
+	memory   *usecase.MemoryUsecase
+	events   *usecase.Events
+	sessions sync.Map
+	invited  atomic.Int64
 }
 
-type pendingClarification struct {
-	clarID   string
-	deadline time.Time
+// Serialize a single user's state transitions, independently of other chats.
+type session struct {
+	sync.Mutex
+	usecase.Dialog
+	call          *usecase.LiveCall
+	retry         *usecase.Task
+	clarification string
+	deadline      time.Time
+	cleared       time.Time
 }
 
-const clarificationWindow = 28 * time.Second // чуть меньше 30с на стороне caller
+func NewHandler(ctx context.Context, cfg *config.Config, store *repo.Store, caller usecase.CallerClient, model usecase.Model) *Handler {
+	h := &Handler{ctx: ctx, cfg: cfg, store: store, users: usecase.NewUserUsecase(store.Users)}
+	h.events = usecase.StartEvents(ctx, store.Events)
+	h.booking = &usecase.BookingUsecase{Store: store, Caller: caller, Model: model, Events: h.events, Enabled: cfg.MemoryEnabled}
+	h.memory = &usecase.MemoryUsecase{Preferences: store.Preferences, Model: model, Events: h.events, Threshold: cfg.Threshold}
+	return h
+}
 
-func NewHandler(callUC *usecase.CallUsecase, userUC *usecase.UserUsecase, usedCalls repo.UsedCallsRepository, ctx context.Context) *Handler {
-	return &Handler{
-		callUC:    callUC,
-		userUC:    userUC,
-		usedCalls: usedCalls,
-		ctx:       ctx,
-		pending:   make(map[int64]*pendingClarification),
-	}
+func (h *Handler) Wait() { h.events.Wait() }
+func (h *Handler) session(uid int64) *session {
+	value, _ := h.sessions.LoadOrStore(uid, &session{})
+	return value.(*session)
 }
 
 func (h *Handler) Register(b *tele.Bot) {
-	btnConfirm := tele.Btn{Text: "✅ Подтвердить", Unique: callbackConfirm}
-	btnCancel := tele.Btn{Text: "❌ Отмена", Unique: callbackCancel}
-
-	b.Handle("/start", h.onStart)
-	b.Handle("/help", h.onHelp)
-	b.Handle("/name", h.onName)
-	b.Handle("/interactive", h.onInteractive)
-	b.Handle("/droplimits", h.onDropLimits)
-	b.Handle(tele.OnContact, h.onContact)
-
-	b.Handle(tele.OnText, func(c tele.Context) error {
-		return h.onText(c, btnConfirm, btnCancel)
-	})
-
-	b.Handle(&btnConfirm, h.onConfirm)
-	b.Handle(&btnCancel, h.onCancel)
-
-	// /droplimits намеренно не публикуем — админская
-	if err := b.SetCommands([]tele.Command{
-		{Text: "start", Description: "Запуск и краткая справка"},
-		{Text: "help", Description: "Помощь"},
-		{Text: "name", Description: "Имя, от которого я звоню"},
-		{Text: "interactive", Description: "Доуточнение во время звонка вкл/выкл"},
-	}); err != nil {
-		log.Printf("SetCommands error: %v", err)
+	commands := []tele.Command{
+		{Text: "start", Description: "Регистрация"},
+		{Text: "help", Description: "Как пользоваться ботом"},
+		{Text: "name", Description: "Имя для брони"},
+		{Text: "interactive", Description: "Вопросы во время разговора"},
+	}
+	if h.cfg.MemoryEnabled {
+		commands = append(commands, tele.Command{Text: "bookings", Description: "Мои будущие брони"}, tele.Command{Text: "memory", Description: "Посмотреть и изменить пожелания"}, tele.Command{Text: "forget", Description: "Очистить память"})
+		h.memory.Notify = func(uid int64, p []entity.Preference) { h.notify(b, uid, p) }
+		h.memory.Start(h.ctx, h.cfg.Shards, h.cfg.Queue, h.cfg.Debounce)
+	}
+	usecase.StartPurge(h.ctx, h.store.Eraser)
+	for _, cmd := range []string{"/start", "/help", "/name", "/interactive", "/droplimits", "/bookings", "/memory", "/forget", tele.OnContact, tele.OnText, tele.OnCallback} {
+		b.Handle(cmd, h.handle)
+	}
+	for _, key := range []string{"cf", "cx", "bs", "bk", "px", "ts", "pf", "pe", "pd", "pg", "fa", "fn", "ic", "rt", "stop"} {
+		b.Handle(&tele.Btn{Unique: key}, h.handle)
+	}
+	if err := b.SetCommands(commands); err != nil {
+		log.Println("telegram: command registration failed")
 	}
 }
 
-// возвращает false и просит поделиться номером, если пользователь не зарегистрирован
-func (h *Handler) requirePhone(ctx context.Context, c tele.Context) (entity.User, bool) {
-	user, err := h.userUC.EnsureUser(ctx, c.Sender().ID)
-	if err != nil {
-		log.Printf("EnsureUser error: %v", err)
-		_ = c.Send("Произошла ошибка. Попробуйте ещё раз.")
-		return entity.User{}, false
-	}
-	if user.Phone == "" {
-		_ = h.askPhone(c)
-		return entity.User{}, false
-	}
-	return user, true
-}
-
-func (h *Handler) askPhone(c tele.Context) error {
-	menu := &tele.ReplyMarkup{ResizeKeyboard: true, OneTimeKeyboard: true}
-	btnPhone := menu.Contact("📱 Поделиться номером телефона")
-	menu.Reply(menu.Row(btnPhone))
-	return c.Send(askPhoneText, menu, tele.ModeHTML)
-}
-
-func (h *Handler) onStart(c tele.Context) error {
-	ctx, cancel := context.WithTimeout(h.ctx, handlerTimeout)
-	defer cancel()
-
-	user, err := h.userUC.EnsureUser(ctx, c.Sender().ID)
-	if err != nil {
-		log.Printf("EnsureUser error: %v", err)
-		return c.Send("Произошла ошибка. Попробуйте ещё раз.")
-	}
-
-	if user.Phone == "" {
-		return h.askPhone(c)
-	}
-	return c.Send(readyText, tele.ModeHTML)
-}
-
-func (h *Handler) onHelp(c tele.Context) error {
-	return c.Send(readyText, tele.ModeHTML)
-}
-
-func (h *Handler) onContact(c tele.Context) error {
-	ctx, cancel := context.WithTimeout(h.ctx, handlerTimeout)
-	defer cancel()
-
-	contact := c.Message().Contact
-	if contact == nil {
-		return nil
-	}
-	if contact.UserID != c.Sender().ID {
-		return c.Send("Пожалуйста, поделитесь своим номером телефона, а не чужим контактом.")
-	}
-
-	phone, ok := normalizePhone(contact.PhoneNumber)
-	if !ok {
-		return c.Send("Не удалось распознать номер. Попробуйте ещё раз через кнопку ниже.")
-	}
-	if err := h.userUC.SavePhone(ctx, c.Sender().ID, phone); err != nil {
-		log.Printf("SavePhone error: %v", err)
-		return c.Send("Произошла ошибка. Попробуйте ещё раз.")
-	}
-
-	rm := &tele.ReplyMarkup{RemoveKeyboard: true}
-	return c.Send("✅ Номер сохранён.\n\n"+readyText, rm, tele.ModeHTML)
-}
-
-func (h *Handler) onName(c tele.Context) error {
-	ctx, cancel := context.WithTimeout(h.ctx, handlerTimeout)
-	defer cancel()
-
-	user, ok := h.requirePhone(ctx, c)
-	if !ok {
-		return nil
-	}
-
-	name := strings.TrimSpace(c.Message().Payload)
-	if name == "" {
-		if user.Name != "" {
-			return c.Send(fmt.Sprintf("Сейчас я звоню от имени: <b>%s</b>.\nЧтобы изменить — пришлите: <code>/name Иван</code>", html.EscapeString(user.Name)), tele.ModeHTML)
-		}
-		return c.Send("Укажите имя так: <code>/name Иван</code>.\nЯ буду представляться им в звонках от вашего имени.", tele.ModeHTML)
-	}
-	if err := h.userUC.SaveName(ctx, c.Sender().ID, name); err != nil {
-		log.Printf("SaveName error: %v", err)
-		return c.Send("Произошла ошибка. Попробуйте ещё раз.")
-	}
-	return c.Send(fmt.Sprintf("✅ Имя сохранено: <b>%s</b>", html.EscapeString(name)), tele.ModeHTML)
-}
-
-// /interactive — вкл/выкл доуточнение у клиента во время звонка
-func (h *Handler) onInteractive(c tele.Context) error {
-	ctx, cancel := context.WithTimeout(h.ctx, handlerTimeout)
-	defer cancel()
-
-	user, ok := h.requirePhone(ctx, c)
-	if !ok {
-		return nil
-	}
-
-	newVal := !user.InteractiveMode
-	if err := h.userUC.SaveInteractiveMode(ctx, c.Sender().ID, newVal); err != nil {
-		log.Printf("SaveInteractiveMode error: %v", err)
-		return c.Send("Произошла ошибка. Попробуйте ещё раз.")
-	}
-	if newVal {
-		return c.Send("✅ Интерактивный режим включён.\n\nЕсли во время звонка я не буду знать ответ — спрошу вас прямо здесь. Ответьте сообщением в течение 30 секунд, и я продолжу разговор.")
-	}
-	return c.Send("Интерактивный режим выключен.")
-}
-
-// /droplimits — сброс своего дневного счётчика; только для droplimitsWhitelist
-func (h *Handler) onDropLimits(c tele.Context) error {
-	ctx, cancel := context.WithTimeout(h.ctx, handlerTimeout)
-	defer cancel()
-
-	user, ok := h.requirePhone(ctx, c)
-	if !ok {
-		return nil
-	}
-
-	phone, _ := normalizePhone(user.Phone)
-	if !droplimitsWhitelist[phone] {
-		return c.Send("Команда недоступна.")
-	}
-
-	if err := h.usedCalls.Reset(ctx, c.Sender().ID); err != nil {
-		log.Printf("Reset limits error: %v", err)
-		return c.Send("Произошла ошибка. Попробуйте ещё раз.")
-	}
-	return c.Send("✅ Дневной лимит сброшен.")
-}
-
-func (h *Handler) onText(c tele.Context, btnConfirm, btnCancel tele.Btn) error {
-	// Если ждём ответ на доуточнение во время звонка — перехватываем этот текст.
-	if h.tryAnswerClarification(c) {
-		return nil
-	}
-
-	ctx, cancel := context.WithTimeout(h.ctx, handlerTimeout)
-	defer cancel()
-
-	if _, ok := h.requirePhone(ctx, c); !ok {
-		return nil
-	}
-	return h.onMessage(c, btnConfirm, btnCancel)
-}
-
-// tryAnswerClarification перехватывает текст как ответ на активный вопрос агента; true — если обработано.
-func (h *Handler) tryAnswerClarification(c tele.Context) bool {
-	userID := c.Sender().ID
-
-	h.mu.Lock()
-	pc, ok := h.pending[userID]
-	if ok {
-		delete(h.pending, userID)
-	}
-	h.mu.Unlock()
-
-	if !ok || time.Now().After(pc.deadline) {
-		if ok {
-			log.Printf("[clarify] user=%d ответ пришёл, но окно истекло (clar=%s)", userID, pc.clarID)
-		}
-		return false
-	}
-
-	answer := strings.TrimSpace(c.Text())
-	if answer == "" {
-		return false
-	}
-	log.Printf("[clarify] user=%d перехват ответа на clar=%s: %q", userID, pc.clarID, answer)
-
-	ctx, cancel := context.WithTimeout(h.ctx, handlerTimeout)
-	defer cancel()
-
-	if err := h.callUC.AnswerClarification(ctx, userID, pc.clarID, answer); err != nil {
-		log.Printf("AnswerClarification error: %v", err)
-		_ = c.Send("Не удалось передать ответ — возможно, звонок уже завершился.")
+func (h *Handler) allowed(uid int64, code string) bool {
+	if h.cfg.AllowedUsers[uid] {
 		return true
 	}
-	_ = c.Send("✅ Передал ваш ответ.")
-	return true
+	if h.cfg.AccessCode == "" {
+		return len(h.cfg.AllowedUsers) == 0
+	}
+	if h.invited.Load() == uid {
+		return true
+	}
+	got, want := sha256.Sum256([]byte(code)), sha256.Sum256([]byte(h.cfg.AccessCode))
+	return subtle.ConstantTimeCompare(got[:], want[:]) == 1 && (h.invited.CompareAndSwap(0, uid) || h.invited.Load() == uid)
 }
 
-// armClarification взводит ожидание ответа пользователя на вопрос агента.
-func (h *Handler) armClarification(userID int64, clarID string) {
-	h.mu.Lock()
-	h.pending[userID] = &pendingClarification{clarID: clarID, deadline: time.Now().Add(clarificationWindow)}
-	h.mu.Unlock()
-
-	time.AfterFunc(clarificationWindow, func() {
-		h.mu.Lock()
-		if pc, ok := h.pending[userID]; ok && pc.clarID == clarID {
-			delete(h.pending, userID)
-		}
-		h.mu.Unlock()
-	})
+func (h *Handler) help() string {
+	s := "Напишите, кому и зачем позвонить. Например, «Позвони в кафе и узнай часы работы» или «Забронируй столик в Пушкине на завтра в 19:00 на двоих». Можно указать номер. Я позвоню только после подтверждения. Лимит — три звонка в сутки.\n\n/name Иван — имя для брони\n/interactive — вопросы во время звонка"
+	if h.cfg.MemoryEnabled {
+		s += "\n/bookings — будущие брони и история\n/memory — постоянные пожелания\n/forget — очистить память\n\nПримеры: «Перенеси бронь на час позже», «Отмени завтрашнюю бронь», «Как в прошлый раз в Пушкине на пятницу». Постоянные пожелания сохраняются автоматически, их можно забыть. Не указывайте данные других людей и сведения о здоровье."
+	}
+	return s
 }
 
-func (h *Handler) onMessage(c tele.Context, btnConfirm, btnCancel tele.Btn) error {
-	ctx, cancel := context.WithTimeout(h.ctx, handlerTimeout)
-	defer cancel()
-
-	if cnt, err := h.usedCalls.GetTodayCount(ctx, c.Sender().ID); err != nil {
-		log.Printf("GetTodayCount error: %v", err)
-	} else if cnt >= dailyCallLimit {
-		return c.Send(limitText)
-	}
-
-	// резолв номера может занять секунды — показываем статус, потом превращаем в подтверждение
-	searching, _ := c.Bot().Send(c.Recipient(), "🔎 Определяю номер телефона…")
-
-	req, err := h.callUC.HandleMessage(ctx, c.Sender().ID, c.Text())
-	if err != nil {
-		log.Printf("HandleMessage error: %v", err)
-		msg := "Не получилось определить номер телефона. Укажите номер явно или уточните название организации, например:\n<i>тануки на таганской забронируй столик на 19:00</i>"
-		if searching != nil {
-			_, _ = c.Bot().Edit(searching, msg, tele.ModeHTML)
-			return nil
-		}
-		return c.Send(msg, tele.ModeHTML)
-	}
-
-	kb := &tele.ReplyMarkup{}
-	kb.Inline(kb.Row(btnConfirm, btnCancel))
-
-	var b strings.Builder
-	if req.Organization != "" {
-		fmt.Fprintf(&b, "📍 <b>%s</b>\n", html.EscapeString(req.Organization))
-	}
-	fmt.Fprintf(&b, "📞 <code>%s</code>", formatPhone(req.PhoneNumber))
-	if req.IsHotline {
-		b.WriteString(" ⚠️ <i>федеральная линия</i>")
-	}
-	if req.DisplayName != "" {
-		fmt.Fprintf(&b, "\nℹ️ %s", html.EscapeString(req.DisplayName))
-	}
-	fmt.Fprintf(&b, "\n\nЗапрос: <i>%s</i>\n\nПозвонить?", html.EscapeString(req.Context))
-	text := b.String()
-
-	if searching != nil {
-		_, err = c.Bot().Edit(searching, text, kb, tele.ModeHTML)
-		return err
-	}
-	return c.Send(text, kb, tele.ModeHTML)
+func askPhone(c tele.Context) error {
+	kb := &tele.ReplyMarkup{ResizeKeyboard: true, OneTimeKeyboard: true}
+	kb.Reply(kb.Row(kb.Contact("Поделиться номером телефона")))
+	return c.Send(askPhoneText, kb)
 }
 
-// 79991234567 -> +7 (999) 123-45-67
-func formatPhone(d string) string {
-	if len(d) != 11 {
-		return d
-	}
-	return fmt.Sprintf("+%s (%s) %s-%s-%s", d[0:1], d[1:4], d[4:7], d[7:9], d[9:11])
-}
+var nonDigitRe = regexp.MustCompile(`\D`)
 
-// приводит номер к 11 цифрам (8 -> 7); ok=false, если не получилось
 func normalizePhone(raw string) (string, bool) {
 	d := nonDigitRe.ReplaceAllString(raw, "")
-	switch {
-	case len(d) == 11 && d[0] == '8':
+	if len(d) == 11 && d[0] == '8' {
 		d = "7" + d[1:]
-	case len(d) == 10:
+	} else if len(d) == 10 {
 		d = "7" + d
 	}
-	if len(d) != 11 {
-		return "", false
-	}
-	return d, true
+	return d, len(d) == 11 && d[0] == '7'
 }
 
-func (h *Handler) onConfirm(c tele.Context) error {
-	ctx, cancel := context.WithTimeout(h.ctx, handlerTimeout)
+var nameRE = regexp.MustCompile(`^[\pL][\pL '-]{0,59}$`)
+
+func (h *Handler) handle(c tele.Context) error {
+	at := time.Now()
+	cb := c.Callback()
+	if cb != nil {
+		_ = c.Respond()
+	}
+	if c.Sender() == nil || c.Chat() == nil || c.Message() == nil || c.Chat().Type != tele.ChatPrivate || c.Chat().ID != c.Sender().ID || c.Sender().ID <= 0 {
+		return nil
+	}
+	uid := c.Sender().ID
+	text := strings.TrimSpace(c.Text())
+	var cmd string
+	if words := strings.Fields(text); len(words) > 0 {
+		cmd = words[0]
+	}
+	cmd, _, _ = strings.Cut(cmd, "@")
+	var code string
+	if cb == nil && cmd == "/start" && strings.HasPrefix(text, "/start ") {
+		code = c.Message().Payload
+	}
+	if !h.allowed(uid, code) {
+		return c.Send("Доступ к пилоту по приглашению. Откройте личную ссылку от организатора.")
+	}
+	if cmd != "/start" && h.cfg.AccessCode != "" && strings.Contains(text, h.cfg.AccessCode) {
+		return c.Send("Откройте личную ссылку от организатора.")
+	}
+	s := h.session(uid)
+	s.Lock()
+	defer s.Unlock()
+	if at.Before(s.cleared) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(h.ctx, 9*time.Second)
 	defer cancel()
-
-	if cnt, err := h.usedCalls.GetTodayCount(ctx, c.Sender().ID); err != nil {
-		log.Printf("GetTodayCount error: %v", err)
-	} else if cnt >= dailyCallLimit {
-		_ = c.Edit(limitText)
-		return nil
-	}
-
-	user, err := h.userUC.EnsureUser(ctx, c.Sender().ID)
-	if err != nil {
-		log.Printf("EnsureUser error: %v", err)
-		_ = c.Edit("Произошла ошибка. Попробуйте ещё раз.")
-		return nil
-	}
-
-	result, err := h.callUC.ConfirmCall(ctx, c.Sender().ID, user.Name, user.InteractiveMode)
-	if err != nil {
-		log.Printf("ConfirmCall error: %v", err)
-		_ = c.Edit("Не удалось инициировать звонок: " + err.Error())
-		return nil
-	}
-
-	if err := h.usedCalls.Increment(ctx, c.Sender().ID); err != nil {
-		log.Printf("IncrementCallCount error: %v", err)
-	}
-
-	shortID := result.CallID
-	if len(shortID) > 8 {
-		shortID = shortID[:8]
-	}
-
-	statusMsg := c.Message()
-	_ = c.Edit(fmt.Sprintf("📞 Звонок <code>%s</code>\n\n⏳ Подключение...", shortID), tele.ModeHTML)
-
-	go h.streamUpdates(c.Bot(), c.Chat(), c.Sender().ID, statusMsg, shortID, result.Updates)
-
-	return nil
-}
-
-func (h *Handler) onCancel(c tele.Context) error {
-	ctx, cancel := context.WithTimeout(h.ctx, handlerTimeout)
-	defer cancel()
-
-	if err := h.callUC.CancelCall(ctx, c.Sender().ID); err != nil {
-		log.Printf("CancelCall error: %v", err)
-	}
-	return c.Edit("❌ Звонок отменён.")
-}
-
-func (h *Handler) streamUpdates(bot *tele.Bot, chat *tele.Chat, userID int64, statusMsg *tele.Message, shortID string, updates <-chan usecase.CallUpdate) {
-	for upd := range updates {
-		// Вопрос агента клиенту — отдельным сообщением + взводим ожидание ответа.
-		if upd.ClarificationQuestion != "" {
-			log.Printf("[clarify] user=%d вопрос от агента clar=%s: %q", userID, upd.ClarificationID, upd.ClarificationQuestion)
-			h.armClarification(userID, upd.ClarificationID)
-			_, _ = bot.Send(chat, "❓ "+upd.ClarificationQuestion+"\n\n<i>Ответьте сообщением в течение 30 секунд — я продолжу разговор.</i>", tele.ModeHTML)
-			continue
-		}
-		if upd.Notice != "" {
-			_, _ = bot.Send(chat, upd.Notice)
-			continue
-		}
-
-		if upd.Ended {
-			finalText := renderStatus(shortID, upd) + "\n📵 <b>Звонок завершён</b>"
-			_, _ = bot.Edit(statusMsg, finalText, tele.ModeHTML)
-			if upd.Error != "" {
-				_, _ = bot.Send(chat, "Ошибка: "+upd.Error)
-			} else {
-				_, _ = bot.Send(chat, "Причина завершения: "+formatReason(upd.EndReason))
-			}
+	var reply usecase.Reply
+	prevTask := s.Task
+	defer func() {
+		if s.cleared.After(at) {
 			return
 		}
-
-		text := renderStatus(shortID, upd)
-		if _, err := bot.Edit(statusMsg, text, tele.ModeHTML); err != nil {
-			log.Printf("[stream] edit message: %v", err)
+		kind := "other"
+		if reply.Confirmation {
+			kind = "confirmation_screen"
+		}
+		task := s.Task
+		if cb != nil && task == nil {
+			task = prevTask
+		}
+		h.booking.Log(uid, task, "response_latency_ms", map[string]any{"kind": kind, "ms": time.Since(at).Milliseconds()}, time.Now())
+	}()
+	if cb != nil {
+		h.booking.Log(uid, s.Task, "button_pressed", map[string]any{"unique": cb.Unique}, at)
+		if cb.Unique == "stop" && s.call != nil && cb.Data == s.call.Task.ID && s.call.Respond != nil {
+			if err := s.call.Respond("", ""); err != nil {
+				return c.Send("Не удалось остановить звонок.")
+			}
+			return c.Send("Запрос на завершение звонка отправлен.")
 		}
 	}
-}
-
-func renderStatus(shortID string, upd usecase.CallUpdate) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "📞 Звонок <code>%s</code>\n\n", shortID)
-
-	transcriptText := renderTranscript(upd.Transcript)
-	b.WriteString(transcriptText)
-
-	if upd.AgentStreaming != "" {
-		b.WriteString("🤖 " + upd.AgentStreaming + "▌\n")
+	if cb == nil && (strings.HasPrefix(text, "/") || s.EditID != "" || s.call != nil) && text != "" {
+		h.booking.Log(uid, nil, "message_received", map[string]any{"len": len([]rune(text))}, at)
 	}
-	if upd.AbonentSpeaking {
-		b.WriteString("👤 <i>[говорит...]</i>\n")
+	if cb == nil && cmd == "/help" {
+		return c.Send(h.help())
 	}
-
-	return b.String()
-}
-
-func renderTranscript(entries []usecase.TranscriptEntry) string {
-	lines := make([]string, 0, len(entries))
-	for _, e := range entries {
-		switch e.Role {
-		case usecase.RoleSystem:
-			lines = append(lines, "☎️ <b>"+e.Text+"</b>")
-		case usecase.RoleAgent:
-			lines = append(lines, "🤖 "+e.Text)
-		case usecase.RoleCallee:
-			lines = append(lines, "👤 "+e.Text)
+	if cb == nil && text != "" && !strings.HasPrefix(text, "/") && s.clarification != "" && s.call != nil {
+		key := s.clarification
+		s.clarification = ""
+		if time.Now().After(s.deadline) || s.call.Respond == nil || s.call.Respond(key, text) != nil {
+			return c.Send("Не удалось передать ответ. Возможно, время уточнения истекло.")
+		}
+		return c.Send("Передал ваш ответ.")
+	}
+	timeout := h.cfg.YDBTimeout
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	read, done := context.WithTimeout(ctx, timeout)
+	user, err := h.users.EnsureUser(read, uid)
+	done()
+	ledger, _ := h.store.Calls.(*quota.Ledger)
+	if err != nil {
+		if ledger == nil || !ledger.Registered(uid) {
+			return c.Send(usecase.Unavailable)
+		}
+		if cb != nil {
+			if (cb.Unique != "cf" && cb.Unique != "cx") || s.Task == nil || s.Task.Type != entity.Other {
+				return c.Send(usecase.Unavailable)
+			}
+			return h.callback(ctx, c, s, entity.User{UserID: uid}, &reply, at)
+		}
+		if s.call != nil || s.EditID != "" || s.Task != nil && s.Task.Slot != "" || !usecase.StandaloneRequest(text) {
+			return c.Send(usecase.Unavailable)
+		}
+		fallback := *h.booking
+		fallback.Enabled = false
+		reply = fallback.HandleMessage(ctx, &s.Dialog, entity.User{UserID: uid}, usecase.MemoryInput{UserMessage: usecase.UserMessage{Text: text}, UserID: uid, At: at})
+		if reply.Confirmation {
+			reply.Text = "Память временно недоступна. Этот звонок не сохранится в истории.\n" + reply.Text
+		}
+		return sendReply(c, reply, false)
+	}
+	if cb == nil {
+		if contact := c.Message().Contact; contact != nil {
+			if contact.UserID != uid {
+				return c.Send("Поделитесь своим номером через кнопку регистрации.")
+			}
+			phone, ok := normalizePhone(contact.PhoneNumber)
+			if !ok {
+				return c.Send("Не удалось распознать номер. Попробуйте ещё раз.")
+			}
+			if err := h.users.SavePhone(ctx, uid, phone); err != nil {
+				return c.Send(usecase.Unavailable)
+			}
+			if ledger != nil {
+				_ = ledger.Register(ctx, uid)
+			}
+			return c.Send("Номер сохранён.\n\n"+h.help(), &tele.ReplyMarkup{RemoveKeyboard: true})
 		}
 	}
-
-	text := strings.Join(lines, "\n") + "\n"
-	for len(text) > maxMessageLen && len(lines) > 1 {
-		lines = lines[1:]
-		text = "...\n" + strings.Join(lines, "\n") + "\n"
+	if user.Phone == "" {
+		return askPhone(c)
 	}
-	return text
-}
-
-func formatReason(reason string) string {
-	switch reason {
-	case "farewell":
-		return "агент попрощался"
-	case "abonent_hangup":
-		return "абонент положил трубку"
-	case "timeout":
-		return "таймаут (5 минут)"
-	case "cancelled":
-		return "отменён"
+	if ledger != nil {
+		_ = ledger.Register(ctx, uid)
+	}
+	if cb != nil {
+		if !h.cfg.MemoryEnabled && cb.Unique != "cf" && cb.Unique != "cx" {
+			return c.Send(usecase.Closed)
+		}
+		return h.callback(ctx, c, s, user, &reply, at)
+	}
+	switch cmd {
+	case "/start":
+		s.Dialog = usecase.Dialog{}
+		s.retry = nil
+		return c.Send(h.help())
+	case "/name":
+		name := strings.TrimSpace(c.Message().Payload)
+		if name == "" {
+			return c.Send("Текущее имя: " + user.Name + "\nЗадайте имя командой /name Иван.")
+		}
+		if !nameRE.MatchString(name) || usecase.Sensitive(name) {
+			return c.Send("Укажите только имя, до 60 символов.")
+		}
+		if h.users.SaveName(ctx, uid, name) != nil {
+			return c.Send(usecase.Unavailable)
+		}
+		reply = h.booking.SetName(ctx, &s.Dialog, name)
+	case "/interactive":
+		if h.users.SaveInteractiveMode(ctx, uid, !user.InteractiveMode) != nil {
+			return c.Send(usecase.Unavailable)
+		}
+		if user.InteractiveMode {
+			return c.Send("Интерактивный режим выключен.")
+		}
+		return c.Send("Интерактивный режим включён. Если во время звонка понадобится уточнение, ответьте в чате в течение 30 секунд.")
+	case "/droplimits":
+		if !h.cfg.AdminUsers[uid] {
+			return c.Send("Команда недоступна.")
+		}
+		if h.store.Calls.Reset(ctx, uid) != nil {
+			return c.Send(usecase.Unavailable)
+		}
+		return c.Send("Дневной лимит сброшен.")
+	case "/bookings", "/memory", "/forget":
+		if !h.cfg.MemoryEnabled {
+			return c.Send("Память отключена.")
+		}
+		s.EditID = ""
+		switch cmd {
+		case "/bookings":
+			reply = h.bookings(ctx, uid)
+		case "/memory":
+			reply = h.preferences(ctx, uid, 0)
+		case "/forget":
+			reply = h.warning(ctx, uid, s)
+		}
 	default:
-		return reason
+		if text == "" || strings.HasPrefix(text, "/") {
+			return c.Send(h.help())
+		}
+		in := usecase.MemoryInput{UserMessage: usecase.UserMessage{MessageID: c.Message().ID, Text: text}, UserID: uid, At: at}
+		if s.EditID != "" {
+			reply = h.fix(ctx, s, in)
+		} else {
+			if s.call != nil {
+				return c.Send("Сейчас идёт звонок. Дождитесь его завершения.")
+			}
+			if h.cfg.MemoryEnabled {
+				h.memory.Submit(in)
+			}
+			reply = h.booking.HandleMessage(ctx, &s.Dialog, user, in)
+		}
 	}
+	return sendReply(c, reply, false)
+}
+
+func markup(r usecase.Reply) *tele.ReplyMarkup {
+	kb := &tele.ReplyMarkup{}
+	var rows []tele.Row
+	for _, row := range r.Rows {
+		var btns []tele.Btn
+		for _, b := range row {
+			btns = append(btns, kb.Data(b.Label, b.Key, b.Data))
+		}
+		rows = append(rows, kb.Row(btns...))
+	}
+	kb.Inline(rows...)
+	return kb
+}
+
+func sendReply(c tele.Context, r usecase.Reply, edit bool) error {
+	if r.Text == "" {
+		return nil
+	}
+	if edit && len([]rune(r.Text)) < 3900 && len(r.Rows) <= 90 {
+		return c.EditOrSend(r.Text, markup(r))
+	}
+	for len([]rune(r.Text)) > 3900 {
+		runes := []rune(r.Text)
+		if err := c.Send(string(runes[:3900])); err != nil {
+			return err
+		}
+		r.Text = string(runes[3900:])
+	}
+	for len(r.Rows) > 90 {
+		if err := c.Send(r.Text, markup(usecase.Reply{Rows: r.Rows[:90]})); err != nil {
+			return err
+		}
+		r.Rows = r.Rows[90:]
+		r.Text = "Продолжение"
+	}
+	if len(r.Rows) == 0 {
+		return c.Send(r.Text)
+	}
+	return c.Send(r.Text, markup(r))
 }

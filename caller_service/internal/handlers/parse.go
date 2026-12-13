@@ -1,10 +1,12 @@
 package handlers
 
 import (
+	"concierge/internal/budget"
 	"context"
 	"encoding/json"
-	"log"
+	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"concierge/internal/models"
@@ -14,10 +16,11 @@ import (
 // ParseHandler — preview /parse: разбор сообщения и резолв номера без старта звонка.
 type ParseHandler struct {
 	parser *parser.Parser
+	guard  *budget.Guard
 }
 
-func NewParseHandler(p *parser.Parser) *ParseHandler {
-	return &ParseHandler{parser: p}
+func NewParseHandler(p *parser.Parser, g *budget.Guard) *ParseHandler {
+	return &ParseHandler{parser: p, guard: g}
 }
 
 type parseRequest struct {
@@ -25,6 +28,7 @@ type parseRequest struct {
 }
 
 type parseResponse struct {
+	Address      string `json:"address"`
 	PhoneNumber  string `json:"phone_number"`
 	Organization string `json:"organization"`
 	Context      string `json:"context"`
@@ -38,8 +42,9 @@ func (h *ParseHandler) HandleParse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	r.Body = http.MaxBytesReader(w, r.Body, 16384)
 	var req parseRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Text == "" {
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Text) == "" || len(req.Text) > 8192 {
 		h.sendError(w, "Параметр text обязателен", http.StatusBadRequest)
 		return
 	}
@@ -48,16 +53,24 @@ func (h *ParseHandler) HandleParse(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()
 
+	if h.guard.Parse() != nil {
+		h.sendError(w, "Лимит разборов исчерпан", 429)
+		return
+	}
 	parsed, err := h.parser.Parse(ctx, req.Text)
 	if err != nil {
-		log.Printf("[parse] %v", err)
-		h.sendError(w, err.Error(), http.StatusBadRequest)
+		if errors.Is(err, budget.ErrDenied) {
+			h.sendError(w, "Лимит поиска исчерпан", 429)
+			return
+		}
+		h.sendError(w, "Не удалось определить номер или поручение", http.StatusBadRequest)
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(parseResponse{
+		Address:      parsed.Address,
 		PhoneNumber:  parsed.PhoneNumber,
 		Organization: parsed.Organization,
 		Context:      parsed.Context,

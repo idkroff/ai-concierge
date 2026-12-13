@@ -1,0 +1,113 @@
+name: Concierge CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish_bundle:
+        description: Build a release bundle and deploy main to pilot
+        type: boolean
+        default: false
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Offline tests and Terraform validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: '1.10.5'
+          terraform_wrapper: false
+      - name: Check shell scripts, workflow and build inputs
+        run: scripts/ci/lint.sh
+      - name: Test both active Go modules, telephony templates and metrics
+        run: scripts/ci/test.sh
+      - name: Validate the isolated pilot module against its lock file
+        run: scripts/ci/terraform.sh
+
+  images:
+    name: Build and verify Linux images
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      bundle: ${{ steps.upload.outputs.artifact-id }}
+      checksum: ${{ steps.build.outputs.checksum }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build three non-root images and verify the bundle
+        id: build
+        shell: bash
+        run: |
+          scripts/ci/images.sh "$RUNNER_TEMP/concierge"
+          file="$RUNNER_TEMP/concierge/concierge-$GITHUB_SHA-linux-amd64.tar.gz"
+          echo "checksum=$(cut -d' ' -f1 "$file.sha256")" >> "$GITHUB_OUTPUT"
+      - name: Retain the verified release for three days
+        id: upload
+        if: >-
+          github.repository == 'idkroff/ai-concierge' &&
+          ((github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) ||
+           (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_bundle))
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: concierge-${{ github.sha }}-linux-amd64
+          path: ${{ runner.temp }}/concierge/
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  deploy:
+    name: Deploy verified bundle to pilot
+    needs: [checks, images]
+    if: >-
+      needs.images.outputs.bundle != '' &&
+      github.repository == 'idkroff/ai-concierge' &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/')) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_bundle))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: pilot
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: pilot-ship
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: concierge-${{ github.sha }}-linux-amd64
+          path: ${{ runner.temp }}/concierge
+      - name: Verify the build checksum and all three revision labels
+        shell: bash
+        env:
+          EXPECTED: ${{ needs.images.outputs.checksum }}
+        run: |
+          file="$RUNNER_TEMP/concierge/concierge-$GITHUB_SHA-linux-amd64.tar.gz"
+          [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$EXPECTED" "$file" | sha256sum --check -
+          python3 scripts/ci/check_bundle.py "$file" "$GITHUB_SHA"
+      - name: Transfer the verified images
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: bash infra/pilot/ship.sh "$RUNNER_TEMP/concierge/concierge-$GITHUB_SHA-linux-amd64.tar.gz" "$GITHUB_SHA"

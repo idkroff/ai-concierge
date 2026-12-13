@@ -5,32 +5,36 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
-	"tg_bot/internal/domain/entity"
-
 	"github.com/gorilla/websocket"
+
+	"tg_bot/internal/domain/entity"
+	"tg_bot/internal/domain/repo"
 )
 
 type Client struct {
+	token    string
 	wsURL    string
 	httpBase string
 	http     *http.Client
 }
 
-func NewClient(baseURL string) *Client {
-	httpBase := baseURL
+func NewClient(baseURL, token string) *Client {
+	// This client talks directly to the private caller, never via a Telegram proxy.
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	httpBase := strings.TrimRight(baseURL, "/")
 	if strings.HasPrefix(baseURL, "ws") { // ws->http, wss->https
-		httpBase = "http" + strings.TrimPrefix(baseURL, "ws")
+		httpBase = "http" + strings.TrimPrefix(httpBase, "ws")
 	}
 	return &Client{
-		wsURL:    baseURL + "/ws",
+		token: token, wsURL: "ws" + strings.TrimPrefix(httpBase, "http") + "/ws",
 		httpBase: httpBase,
-		http:     &http.Client{Timeout: 30 * time.Second},
+		http:     &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 }
 
@@ -39,6 +43,7 @@ type parseRequest struct {
 }
 
 type parseResponse struct {
+	Address      string `json:"address"`
 	PhoneNumber  string `json:"phone_number"`
 	Organization string `json:"organization"`
 	Context      string `json:"context"`
@@ -62,6 +67,7 @@ func (c *Client) Parse(ctx context.Context, message string) (*entity.ParsedCall,
 	}
 	req.Header.Set("Content-Type", "application/json")
 
+	req.Header.Set("Authorization", "Bearer "+c.token)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("parse request: %w", err)
@@ -83,6 +89,7 @@ func (c *Client) Parse(ctx context.Context, message string) (*entity.ParsedCall,
 	}
 	return &entity.ParsedCall{
 		PhoneNumber:  pr.PhoneNumber,
+		Address:      pr.Address,
 		Organization: pr.Organization,
 		Context:      pr.Context,
 		DisplayName:  pr.DisplayName,
@@ -91,6 +98,7 @@ func (c *Client) Parse(ctx context.Context, message string) (*entity.ParsedCall,
 }
 
 type startCallMsg struct {
+	RequestID   string `json:"request_id"`
 	Action      string `json:"action"`
 	PhoneNumber string `json:"phone_number"`
 	Text        string `json:"text"`
@@ -116,21 +124,33 @@ type errorPayload struct {
 
 // StartCall открывает ws-звонок и возвращает respond для ответов на доуточнения
 // по тому же соединению.
-func (c *Client) StartCall(ctx context.Context, phoneNumber, text string, interactive bool) (string, <-chan entity.CallEvent, func(clarificationID, answer string) error, error) {
-	conn, _, err := websocket.DefaultDialer.DialContext(ctx, c.wsURL, nil)
+func (c *Client) StartCall(ctx context.Context, requestID, phoneNumber, text string, interactive bool) (string, <-chan entity.CallEvent, func(clarificationID, answer string) error, error) {
+	header := make(http.Header)
+	header.Set("Authorization", "Bearer "+c.token)
+	dialer := *websocket.DefaultDialer
+	dialer.Proxy = nil
+	conn, _, err := dialer.DialContext(ctx, c.wsURL, header)
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("ws dial: %w", err)
 	}
 
-	if _, _, err := conn.ReadMessage(); err != nil { // ws.connected
+	deadline := time.Now().Add(20 * time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	conn.SetReadDeadline(deadline)
+	conn.SetWriteDeadline(deadline)
+	conn.SetReadLimit(1 << 20)
+	var hello wsEvent
+	if err := conn.ReadJSON(&hello); err != nil || hello.Type != "ws.connected" {
 		conn.Close()
-		return "", nil, nil, fmt.Errorf("ws read connected: %w", err)
+		return "", nil, nil, fmt.Errorf("invalid caller handshake")
 	}
 
 	// Номер уже найден — caller-сервис не парсит повторно.
-	if err := conn.WriteJSON(startCallMsg{Action: "start_call", PhoneNumber: phoneNumber, Text: text, Interactive: interactive}); err != nil {
+	if err := conn.WriteJSON(startCallMsg{RequestID: requestID, Action: "start_call", PhoneNumber: phoneNumber, Text: text, Interactive: interactive}); err != nil {
 		conn.Close()
-		return "", nil, nil, fmt.Errorf("ws write: %w", err)
+		return "", nil, nil, repo.ErrStartUnknown
 	}
 
 	callID, err := waitForCallStarted(ctx, conn)
@@ -139,16 +159,19 @@ func (c *Client) StartCall(ctx context.Context, phoneNumber, text string, intera
 		return "", nil, nil, err
 	}
 
-	// Дальше события идут в фоне — снимаем дедлайн чтения.
-	conn.SetReadDeadline(time.Time{})
+	// Дальше события идут в фоне — ограничиваем время ожидания терминального события.
+	conn.SetReadDeadline(time.Now().Add(6 * time.Minute))
 
 	// writeMu сериализует писателей в conn (gorilla: 1 reader + 1 writer):
 	// respond (из хендлера) и close-фрейм (из read-loop).
 	var writeMu sync.Mutex
 	respond := func(clarificationID, answer string) error {
-		log.Printf("[caller-ws] -> clarification.response call=%s clar=%s ans=%q", callID, clarificationID, answer)
 		writeMu.Lock()
 		defer writeMu.Unlock()
+		conn.SetWriteDeadline(time.Now().Add(4 * time.Second))
+		if clarificationID == "" {
+			return conn.WriteJSON(map[string]string{"action": "cancel_call", "call_id": callID})
+		}
 		return conn.WriteJSON(clarificationResponseMsg{
 			Action:          "clarification.response",
 			CallID:          callID,
@@ -168,12 +191,15 @@ func (c *Client) StartCall(ctx context.Context, phoneNumber, text string, intera
 			}
 			var ev wsEvent
 			if err := json.Unmarshal(data, &ev); err != nil {
-				log.Printf("[caller-ws] unknown message: %s", string(data))
+				continue
+			}
+			if ev.CallID != "" && ev.CallID != callID {
 				continue
 			}
 			events <- entity.CallEvent{Type: ev.Type, CallID: ev.CallID, Payload: ev.Payload}
 			if ev.Type == "call.ended" || ev.Type == "call.error" {
 				writeMu.Lock()
+				conn.SetWriteDeadline(time.Now().Add(time.Second))
 				conn.WriteMessage(
 					websocket.CloseMessage,
 					websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
@@ -194,7 +220,7 @@ func waitForCallStarted(ctx context.Context, conn *websocket.Conn) (string, erro
 	for {
 		_, data, err := conn.ReadMessage()
 		if err != nil {
-			return "", fmt.Errorf("ws read: %w", err)
+			return "", repo.ErrStartUnknown
 		}
 		var ev wsEvent
 		if err := json.Unmarshal(data, &ev); err != nil {
@@ -202,6 +228,9 @@ func waitForCallStarted(ctx context.Context, conn *websocket.Conn) (string, erro
 		}
 		switch ev.Type {
 		case "call.started":
+			if ev.CallID == "" {
+				return "", repo.ErrStartUnknown
+			}
 			return ev.CallID, nil
 		case "call.error":
 			var p errorPayload

@@ -50,3 +50,13 @@ func TestBestContentSkipsNonObjects(t *testing.T) {
 		t.Fatalf("bestContent = %q", got)
 	}
 }
+
+func TestAddress(t *testing.T) {
+	const answer = "Телефон: +7 495 000-00-00\n**Адрес:** Москва, ул. Тестовая, 1. [1]"
+	if got := extractAddress(answer); got != "Москва, ул. Тестовая, 1" {
+		t.Fatal(got)
+	}
+	if extractAddress(answer+"\nДругой номер: 8 495 000-00-01") != "" {
+		t.Fatal("mixed branches")
+	}
+}

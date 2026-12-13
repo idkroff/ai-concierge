@@ -1,0 +1,14 @@
+**
+!go.mod
+!go.sum
+!cmd/
+!cmd/**/*.go
+!config/
+!config/**/*.go
+!internal/
+!internal/**/*.go
+**/*_test.go
+**/.env*
+**/*.json
+**/*.pem
+**/*.key

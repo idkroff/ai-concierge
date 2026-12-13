@@ -1,0 +1,7 @@
+**
+!config/
+!config/asterisk/
+!config/asterisk/*.conf
+!config/asterisk/*.template
+config/asterisk/pjsip.conf
+!docker-entrypoint.sh

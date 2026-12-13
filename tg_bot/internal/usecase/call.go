@@ -3,20 +3,16 @@ package usecase
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"log"
-	"sync"
 
 	"tg_bot/internal/domain/entity"
-	"tg_bot/internal/domain/repo"
 )
 
 type CallerClient interface {
 	Parse(ctx context.Context, text string) (*entity.ParsedCall, error)
-	StartCall(ctx context.Context, phoneNumber, text string, interactive bool) (callID string, events <-chan entity.CallEvent, respond func(clarificationID, answer string) error, err error)
+	StartCall(ctx context.Context, requestID, phoneNumber, text string, interactive bool) (callID string, events <-chan entity.CallEvent, respond func(clarificationID, answer string) error, err error)
 }
 
-type TranscriptRole string
+type TranscriptRole = string
 
 const (
 	RoleSystem TranscriptRole = "system"
@@ -24,10 +20,7 @@ const (
 	RoleCallee TranscriptRole = "callee"
 )
 
-type TranscriptEntry struct {
-	Role TranscriptRole
-	Text string
-}
+type TranscriptEntry = entity.TranscriptEntry
 
 type CallUpdate struct {
 	Transcript      []TranscriptEntry
@@ -40,151 +33,6 @@ type CallUpdate struct {
 	ClarificationID       string
 	ClarificationQuestion string
 	Notice                string
-}
-
-type ConfirmationRequest struct {
-	PhoneNumber  string
-	Organization string
-	Context      string
-	DisplayName  string
-	IsHotline    bool
-}
-
-type CallResult struct {
-	CallID  string
-	Updates <-chan CallUpdate
-}
-
-type CallUsecase struct {
-	sessions repo.SessionRepository
-	caller   CallerClient
-	live     sync.Map // userID -> *liveCall
-}
-
-// liveCall — хендл активного звонка для ответа на доуточнение.
-type liveCall struct {
-	callID  string
-	respond func(clarificationID, answer string) error
-}
-
-func NewCallUsecase(
-	sessions repo.SessionRepository,
-	caller CallerClient,
-) *CallUsecase {
-	return &CallUsecase{
-		sessions: sessions,
-		caller:   caller,
-	}
-}
-
-func (u *CallUsecase) HandleMessage(ctx context.Context, userID int64, message string) (*ConfirmationRequest, error) {
-	session, err := u.sessions.Get(ctx, userID)
-	if err != nil {
-		return nil, fmt.Errorf("get session: %w", err)
-	}
-
-	parsed, err := u.caller.Parse(ctx, message)
-	if err != nil {
-		return nil, fmt.Errorf("parse message: %w", err)
-	}
-
-	session.State = entity.StateAwaitingConfirmation
-	session.PendingMessage = message
-	session.PendingPhone = parsed.PhoneNumber
-	session.PendingContext = parsed.Context
-	session.Organization = parsed.Organization
-
-	if err := u.sessions.Save(ctx, session); err != nil {
-		return nil, fmt.Errorf("save session: %w", err)
-	}
-
-	return &ConfirmationRequest{
-		PhoneNumber:  parsed.PhoneNumber,
-		Organization: parsed.Organization,
-		Context:      parsed.Context,
-		DisplayName:  parsed.DisplayName,
-		IsHotline:    parsed.IsHotline,
-	}, nil
-}
-
-func (u *CallUsecase) ConfirmCall(ctx context.Context, userID int64, callerName string, interactive bool) (*CallResult, error) {
-	session, err := u.sessions.Get(ctx, userID)
-	if err != nil {
-		return nil, fmt.Errorf("get session: %w", err)
-	}
-
-	if session.State != entity.StateAwaitingConfirmation {
-		return nil, fmt.Errorf("unexpected session state: %s", session.State)
-	}
-
-	// агент — ассистент клиента; имя называет только если спросят напрямую
-	taskContext := session.PendingContext
-	if callerName != "" {
-		taskContext = fmt.Sprintf("%s\n\nВажно: ты — ассистент и звонишь по поручению клиента, не представляйся его именем и не называйся им. Имя клиента — %s; называй его только если собеседник прямо спросит (например, на чьё имя оформить или забронировать).", session.PendingContext, callerName)
-	}
-
-	callID, events, respond, err := u.caller.StartCall(ctx, session.PendingPhone, taskContext, interactive)
-	if err != nil {
-		return nil, fmt.Errorf("start call: %w", err)
-	}
-
-	session.State = entity.StateIdle
-	session.PendingMessage = ""
-	session.PendingPhone = ""
-	session.PendingContext = ""
-	session.Organization = ""
-	if err := u.sessions.Save(ctx, session); err != nil {
-		return nil, fmt.Errorf("save session: %w", err)
-	}
-
-	u.live.Store(userID, &liveCall{callID: callID, respond: respond})
-
-	// Чистим реестр, когда поток обновлений закроется (звонок завершён).
-	updates := watchEvents(events)
-	out := make(chan CallUpdate, 8)
-	go func() {
-		defer close(out)
-		defer u.live.Delete(userID)
-		for upd := range updates {
-			out <- upd
-		}
-	}()
-
-	return &CallResult{CallID: callID, Updates: out}, nil
-}
-
-// AnswerClarification отправляет ответ клиента на доуточнение в живой звонок.
-func (u *CallUsecase) AnswerClarification(ctx context.Context, userID int64, clarificationID, answer string) error {
-	v, ok := u.live.Load(userID)
-	if !ok {
-		log.Printf("[clarify] AnswerClarification: нет активного звонка для user=%d", userID)
-		return fmt.Errorf("нет активного звонка")
-	}
-	lc := v.(*liveCall)
-	if lc.respond == nil {
-		return fmt.Errorf("ответ недоступен")
-	}
-	log.Printf("[clarify] AnswerClarification user=%d call=%s clar=%s", userID, lc.callID, clarificationID)
-	return lc.respond(clarificationID, answer)
-}
-
-func (u *CallUsecase) CancelCall(ctx context.Context, userID int64) error {
-	session, err := u.sessions.Get(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("get session: %w", err)
-	}
-
-	session.State = entity.StateIdle
-	session.PendingMessage = ""
-	session.PendingPhone = ""
-	session.PendingContext = ""
-	session.Organization = ""
-
-	if err := u.sessions.Save(ctx, session); err != nil {
-		return fmt.Errorf("save session: %w", err)
-	}
-
-	return nil
 }
 
 // watchEvents преобразует поток сырых событий в поток обновлений состояния звонка.
@@ -255,7 +103,6 @@ func watchEvents(events <-chan entity.CallEvent) <-chan CallUpdate {
 					Question        string `json:"question"`
 				}
 				_ = json.Unmarshal(ev.Payload, &p)
-				log.Printf("[clarify] <- clarification.request call=%s clar=%s q=%q", ev.CallID, p.ClarificationID, p.Question)
 				snap := make([]TranscriptEntry, len(transcript))
 				copy(snap, transcript)
 				ch <- CallUpdate{
@@ -283,15 +130,14 @@ func watchEvents(events <-chan entity.CallEvent) <-chan CallUpdate {
 					transcript = append(transcript, TranscriptEntry{Role: RoleAgent, Text: agentText})
 				}
 				send(true, p.Reason, "")
+				return
 
 			case "call.error":
-				var p struct {
-					Message string `json:"message"`
-				}
-				_ = json.Unmarshal(ev.Payload, &p)
-				send(true, "", p.Message)
+				send(true, "error", "call failed")
+				return
 			}
 		}
+		send(true, "error", "stream interrupted")
 	}()
 	return ch
 }

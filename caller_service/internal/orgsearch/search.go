@@ -45,12 +45,14 @@ func SitesFromEnv() []string {
 }
 
 type Result struct {
+	Address     string
 	Phone       string
 	DisplayName string
 	IsHotline   bool
 }
 
 type Resolver struct {
+	Reserve  func() error
 	apiKey   string
 	folderID string
 	sites    []string
@@ -65,7 +67,7 @@ func New(apiKey, folderID string, sites []string) *Resolver {
 		apiKey:   apiKey,
 		folderID: folderID,
 		sites:    sites,
-		client:   &http.Client{Timeout: 15 * time.Second},
+		client:   &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 }
 
@@ -100,7 +102,7 @@ var (
 )
 
 func (r *Resolver) Resolve(ctx context.Context, query string) (*Result, error) {
-	answer, err := r.search(ctx, query+" телефон")
+	answer, err := r.search(ctx, query+". Найди телефон этого филиала. Если известен точный адрес, добавь отдельную строку «Адрес: ...».")
 	if err != nil {
 		return nil, err
 	}
@@ -110,6 +112,7 @@ func (r *Resolver) Resolve(ctx context.Context, query string) (*Result, error) {
 		return nil, fmt.Errorf("телефон организации %q не найден", query)
 	}
 	return &Result{
+		Address:     extractAddress(answer),
 		Phone:       phone,
 		DisplayName: describe(answer, phoneMatch),
 		IsHotline:   isHotline(phone),
@@ -127,6 +130,15 @@ func (r *Resolver) search(ctx context.Context, query string) (string, error) {
 			}
 		}
 
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if r.Reserve == nil {
+			return "", fmt.Errorf("search budget unavailable")
+		}
+		if err := r.Reserve(); err != nil {
+			return "", err
+		}
 		content, status, err := r.doSearch(ctx, query)
 		switch {
 		case err != nil:
@@ -163,6 +175,7 @@ func (r *Resolver) doSearch(ctx context.Context, query string) (content string, 
 		return "", 0, fmt.Errorf("build search request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-data-logging-enabled", "false")
 	req.Header.Set("Authorization", "Api-Key "+r.apiKey)
 
 	resp, err := r.client.Do(req)
@@ -171,7 +184,7 @@ func (r *Resolver) doSearch(ctx context.Context, query string) (content string, 
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
 		return "", resp.StatusCode, fmt.Errorf("read search response: %w", err)
 	}
@@ -252,4 +265,25 @@ func describe(answer, phoneMatch string) string {
 		s = strings.TrimSpace(string(r[:maxLen])) + "…"
 	}
 	return s
+}
+
+// Restrict calendar hints to a labelled line from a single-venue response.
+func extractAddress(answer string) string {
+	if len(rePhone.FindAllString(answer, 2)) != 1 {
+		return ""
+	}
+	var result string
+	for _, line := range strings.Split(answer, "\n") {
+		line = strings.TrimSpace(strings.ReplaceAll(line, "*", ""))
+		label, value, ok := strings.Cut(line, ":")
+		if !ok || !strings.EqualFold(strings.TrimSpace(label), "Адрес") {
+			continue
+		}
+		value = strings.Trim(strings.TrimSpace(reCite.ReplaceAllString(value, "")), " .")
+		if result != "" || len([]rune(value)) > 180 || strings.ContainsAny(value, "<>[]:/") || !strings.ContainsAny(value, "0123456789") {
+			return ""
+		}
+		result = value
+	}
+	return result
 }

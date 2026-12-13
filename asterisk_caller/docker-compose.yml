@@ -6,6 +6,9 @@ services:
     volumes:
       - ./sounds:/var/lib/asterisk/sounds/custom
     environment:
+      - ARI_PASSWORD=${ARI_PASSWORD:?Set a unique local ARI password}
+      - SIP_USER
+      - SIP_PASS
       - TZ=Europe/Moscow
     restart: unless-stopped
 

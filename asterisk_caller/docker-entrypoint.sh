@@ -1,7 +1,15 @@
 #!/bin/sh
-set -e
+set -eu
+umask 077
+case "${ARI_PASSWORD:-}" in
+    *[!A-Fa-f0-9]*|'') echo "ARI_PASSWORD must be hex" >&2; exit 1 ;;
+esac
+[ "${#ARI_PASSWORD}" -ge 32 ] || exit 1
+printf '[general]\nenabled = yes\n[goari]\ntype = user\nread_only = no\npassword = %s\n' "$ARI_PASSWORD" > /etc/asterisk/ari.conf
+chown asterisk:asterisk /etc/asterisk/ari.conf
+unset ARI_PASSWORD
 
-if [ -f /etc/asterisk/pjsip.conf.template ] && [ -n "$SIP_USER" ] && [ -n "$SIP_PASS" ]; then
+if [ -f /etc/asterisk/pjsip.conf.template ] && [ -n "${SIP_USER:-}" ] && [ -n "${SIP_PASS:-}" ]; then
     envsubst '${SIP_USER} ${SIP_PASS}' < /etc/asterisk/pjsip.conf.template > /etc/asterisk/pjsip.conf
     chown asterisk:asterisk /etc/asterisk/pjsip.conf
     echo "✓ pjsip.conf generated"
@@ -9,18 +17,4 @@ else
     echo "⚠ SIP_USER/SIP_PASS not set or template missing, PJSIP may be unavailable"
 fi
 
-# После старта Asterisk: макс. verbose/debug + SIP packet log (pjsip set logger on)
-(
-	set +e
-	i=0
-	while ! asterisk -rx "core show uptime" >/dev/null 2>&1; do
-		sleep 0.3
-		i=$((i + 1))
-		[ "$i" -lt 200 ] || exit 0
-	done
-	asterisk -rx "core set verbose 10"
-	asterisk -rx "core set debug 10"
-	asterisk -rx "pjsip set logger on" || true
-) &
-
-exec asterisk -f -vvvvv -U asterisk -G asterisk
+exec asterisk -f -q -U asterisk -G asterisk

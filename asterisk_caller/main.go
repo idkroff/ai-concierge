@@ -22,23 +22,23 @@ import (
 )
 
 const (
-	ARIHost                  = "http://localhost:8088/ari"
-	ARIUser                  = "goari"
-	ARIPassword              = "goaripass123"
+	ARIHost = "http://localhost:8088/ari"
+	ARIUser = "goari"
+
 	ARIApp                   = "concierge"
 	SoundsDir                = "./sounds"
 	OutputSound              = "output"
 	RecordingsDir            = "./recordings"
 	RecordingName            = "call-recording"
-	WebSocketPort            = ":8089"
-	AudioSocketPort          = ":9092"
+	WebSocketPort            = "127.0.0.1:8089"
+	AudioSocketPort          = "127.0.0.1:9092"
 	AudioSocketChunkDuration = 1 * time.Second // Батчи по 1 секунде
 )
 
 var (
 	wsUpgrader = websocket.Upgrader{
 		CheckOrigin: func(r *http.Request) bool {
-			return true // Разрешаем все источники
+			return r.Header.Get("Origin") == ""
 		},
 	}
 	wsClients   = make(map[*websocket.Conn]bool)
@@ -54,6 +54,10 @@ func main() {
 	enableWS := flag.Bool("ws", false, "Включить WebSocket сервер для трансляции аудио")
 
 	flag.Parse()
+
+	if len(os.Getenv("ARI_PASSWORD")) < 32 {
+		log.Fatal("ARI_PASSWORD must be configured for this local prototype")
+	}
 
 	if *phoneNumber == "" {
 		log.Fatal("❌ Укажите номер телефона через флаг -phone")
@@ -97,7 +101,7 @@ func main() {
 		URL:          ARIHost,
 		WebsocketURL: "ws://localhost:8088/ari/events",
 		Username:     ARIUser,
-		Password:     ARIPassword,
+		Password:     os.Getenv("ARI_PASSWORD"),
 	})
 	if err != nil {
 		log.Fatalf("❌ Ошибка подключения к ARI: %v", err)

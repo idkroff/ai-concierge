@@ -1,45 +1,9 @@
-# Git
-.git
-.gitignore
-
-# Documentation
-*.md
-README.md
-
-# Terraform
-terraform/
-*.tf
-*.tfvars
-.terraform/
-
-# Kubernetes
-k8s/
-
-# Build artifacts
-voice_agent
-*.exe
-*.dll
-*.so
-*.dylib
-
-# Test files
-*_test.go
-
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-
-# Environment
-.env
-.env.local
-
-# Logs
-*.log
-
-# OS
-.DS_Store
-Thumbs.db
-
+**
+!Dockerfile
+!go.mod
+!go.sum
+!cmd/**/*.go
+!internal/**/*.go
+!pkg/**/*.go
+!internal/service/filler_hold.pcm
+**/*_test.go

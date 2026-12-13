@@ -1,0 +1,95 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: concierge
+  name: voice
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: concierge-voice
+  template:
+    metadata:
+      labels:
+        app: concierge-voice
+    spec:
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: asterisk
+          image: concierge/asterisk:pilot
+          imagePullPolicy: Never
+          envFrom:
+            - secretRef:
+                name: telephony
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: prompts
+              mountPath: /opt/concierge/prompts
+              readOnly: true
+          readinessProbe:
+            exec:
+              command: ["asterisk", "-rx", "core show uptime"]
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            exec:
+              command: ["asterisk", "-rx", "core show uptime"]
+            initialDelaySeconds: 25
+            periodSeconds: 30
+            timeoutSeconds: 4
+          resources:
+            requests: {memory: 128Mi, cpu: 100m}
+            limits: {memory: 512Mi, cpu: "1"}
+        - name: voice-agent
+          image: concierge/voice-agent:pilot
+          imagePullPolicy: Never
+          envFrom:
+            - secretRef:
+                name: voice-config
+          env:
+            - {name: CALL_STATE_DIR, value: /var/lib/concierge}
+            - {name: CALL_MAX_SECONDS, value: "90"}
+            - {name: CALL_DAILY_LIMIT, value: "20"}
+            - {name: CALL_TOTAL_LIMIT, value: "100"}
+            - {name: REALTIME_TOTAL_SECONDS, value: "9000"}
+            - {name: CALL_MAX_CONCURRENT, value: "2"}
+            - {name: PARSE_DAILY_LIMIT, value: "65"}
+            - {name: PARSE_TOTAL_LIMIT, value: "200"}
+            - {name: SEARCH_TOTAL_LIMIT, value: "30"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: calls
+              mountPath: /var/lib/concierge
+          livenessProbe:
+            httpGet: {path: /health, port: 8080}
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          readinessProbe:
+            httpGet: {path: /ready, port: 8080}
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests: {memory: 80Mi, cpu: 100m}
+            limits: {memory: 512Mi, cpu: "1"}
+      volumes:
+        - name: calls
+          hostPath: {path: /var/lib/concierge/caller, type: Directory}
+        - name: prompts
+          hostPath: {path: /opt/concierge/prompts, type: Directory}

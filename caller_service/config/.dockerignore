@@ -1,0 +1,16 @@
+**
+!Dockerfile
+!docker-entrypoint.sh
+!asterisk/ari.conf
+!asterisk/cdr.conf
+!asterisk/cel.conf
+!asterisk/extensions.conf
+!asterisk/http.conf
+!asterisk/local-test.conf
+!asterisk/logger.conf
+!asterisk/manager.conf
+!asterisk/manager.conf.template
+!asterisk/pjsip.conf.template
+!asterisk/probe-extensions.conf.template
+!asterisk/probe-pjsip.conf.template
+!asterisk/rtp.conf

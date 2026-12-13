@@ -1,0 +1,15 @@
+[
+  {"id":"p1","restaurant":"Луна","venue_type":"bar","starts_at":"2026-12-10T20:00:00+03:00","status":"confirmed"},
+  {"id":"p2","restaurant":"Теремок","venue_type":"cafe","starts_at":"2026-12-12T14:00:00+03:00","status":"confirmed"},
+  {"id":"p3","restaurant":"Пушкин","venue_type":"restaurant","starts_at":"2026-12-13T19:00:00+03:00","status":"confirmed"},
+  {"id":"p4","restaurant":"Мята","venue_type":"cafe","starts_at":"2026-12-14T09:30:00+03:00","status":"confirmed"},
+  {"id":"a","restaurant":"Пушкин","venue_type":"restaurant","starts_at":"2026-12-14T19:00:00+03:00","status":"confirmed"},
+  {"id":"b","restaurant":"Тануки","venue_type":"cafe","starts_at":"2026-12-15T18:00:00+03:00","status":"confirmed"},
+  {"id":"x1","restaurant":"Сыроварня","venue_type":"restaurant","starts_at":"2026-12-15T19:00:00+03:00","status":"cancelled"},
+  {"id":"x2","restaurant":"Лимон","venue_type":"cafe","starts_at":"2026-12-16T19:00:00+03:00","status":"rejected"},
+  {"id":"x3","restaurant":"Огонёк","venue_type":"bar","starts_at":"2026-12-17T19:00:00+03:00","status":"no_answer"},
+  {"id":"c","restaurant":"Этаж 7","venue_type":"bar","starts_at":"2026-12-18T21:00:00+03:00","status":"confirmed"},
+  {"id":"d","restaurant":"Ромашка","venue_type":"cafe","starts_at":"2026-12-19T13:00:00+03:00","status":"confirmed"},
+  {"id":"e","restaurant":"Маяк","venue_type":"bar","starts_at":"2026-12-19T20:00:00+03:00","status":"confirmed"},
+  {"id":"f","restaurant":"Ромашка","venue_type":"cafe","starts_at":"2026-12-20T18:00:00+03:00","status":"confirmed"}
+]

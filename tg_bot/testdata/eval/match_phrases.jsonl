@@ -1,0 +1,50 @@
+{"text":"Перенеси встречу в ресторане на час позже","intent":"reschedule","kind":"one","ids":["a"]}
+{"text":"Отмени завтрашнюю бронь","intent":"cancel","kind":"one","ids":["b"]}
+{"text":"Перенеси субботнюю бронь на 21:00","intent":"reschedule","kind":"several","ids":["d","e"]}
+{"text":"Отмени бронь в Сыроварне","intent":"cancel","kind":"none","ids":[]}
+{"text":"Пожалуйста, перенеси вчерашнюю бронь в Пушкине на завтра","intent":"reschedule","kind":"past","ids":["p3"]}
+{"text":"Передвинь столик в кафе на полчаса позже","intent":"reschedule","kind":"several","ids":["b","d","f"]}
+{"text":"Отмени столик в «Пушкине»","intent":"cancel","kind":"one","ids":["a"]}
+{"text":"Перенеси бронь в баре на пятницу","intent":"reschedule","kind":"several","ids":["c","e"]}
+{"text":"Можно отменить столик в «Лимоне»?","intent":"cancel","kind":"none","ids":[]}
+{"text":"Отмени бронь в «Мяте» на сегодня в 09:30","intent":"cancel","kind":"past","ids":["p4"]}
+{"text":"В Тануки завтра перенеси бронь с 18:00 на 19:30","intent":"reschedule","kind":"one","ids":["b"]}
+{"text":"Отмени мою бронь в Ромашке","intent":"cancel","kind":"several","ids":["d","f"]}
+{"text":"Сдвинь встречу в баре «Этаж 7» на час раньше","intent":"reschedule","kind":"one","ids":["c"]}
+{"text":"Хочу отменить бронь на среду","intent":"cancel","kind":"none","ids":[]}
+{"text":"Перенеси бронь в Теремке на 17:00","intent":"reschedule","kind":"past","ids":["p2"]}
+{"text":"Отмени столик в баре в субботу","intent":"cancel","kind":"one","ids":["e"]}
+{"text":"Сдвинь бронь с 18:00 на 20:00","intent":"reschedule","kind":"several","ids":["b","f"]}
+{"text":"Убери бронь в баре «Огонёк», я не приду","intent":"cancel","kind":"none","ids":[]}
+{"text":"Отмените бронь в кафе на 19 декабря","intent":"cancel","kind":"one","ids":["d"]}
+{"text":"Перенеси столик в «Луне» на полчаса","intent":"reschedule","kind":"past","ids":["p1"]}
+{"text":"Отмени бронь на субботу","intent":"cancel","kind":"several","ids":["d","e"]}
+{"text":"В воскресенье перенеси бронь в Ромашке на 16:00","intent":"reschedule","kind":"one","ids":["f"]}
+{"text":"Отменить мою бронь в «Кафе Z»","intent":"cancel","kind":"none","ids":[]}
+{"text":"Отмени вчерашнюю бронь","intent":"cancel","kind":"past","ids":["p3"]}
+{"text":"Столик в Маяке в субботу хочу перенести на 21:30","intent":"reschedule","kind":"one","ids":["e"]}
+{"text":"Перенеси бронь на завтра в 19:00","intent":"reschedule","kind":"several","ids":["a","b","c","d","e","f"]}
+{"text":"В кафе на завтра отмени столик на 18:00","intent":"cancel","kind":"one","ids":["b"]}
+{"text":"Перенеси бронь в Пушкине с четверга на пятницу","intent":"reschedule","kind":"none","ids":[]}
+{"text":"Отменить столик на 12.12 в 14:00","intent":"cancel","kind":"past","ids":["p2"]}
+{"text":"Можно сдвинуть пятничную бронь на два часа позже?","intent":"reschedule","kind":"one","ids":["c"]}
+{"text":"Отмени бронь в баре","intent":"cancel","kind":"several","ids":["c","e"]}
+{"text":"Перенеси бронь в Тануки с 17:00 на 18:00","intent":"reschedule","kind":"none","ids":[]}
+{"text":"Отмени сегодняшний столик в ресторане на семь вечера","intent":"cancel","kind":"one","ids":["a"]}
+{"text":"Перенеси сегодняшнюю бронь в кафе на завтра","intent":"reschedule","kind":"past","ids":["p4"]}
+{"text":"Сдвинь на 45 минут позже бронь, которая в «Ромашке»","intent":"reschedule","kind":"several","ids":["d","f"]}
+{"text":"Отмени мой столик в кафе в субботу в 13:00","intent":"cancel","kind":"one","ids":["d"]}
+{"text":"Перенеси на час позже мою бронь на послезавтра","intent":"reschedule","kind":"none","ids":[]}
+{"text":"Отмени столик в баре на 10 декабря","intent":"cancel","kind":"past","ids":["p1"]}
+{"text":"С 20:00 на 22:00 перенеси субботний столик","intent":"reschedule","kind":"one","ids":["e"]}
+{"text":"Отмени бронь на 18:00","intent":"cancel","kind":"several","ids":["b","f"]}
+{"text":"На завтра в ресторане есть бронь, отмени её","intent":"cancel","kind":"none","ids":[]}
+{"text":"Перенеси столик в кафе с воскресенья на вторник","intent":"reschedule","kind":"one","ids":["f"]}
+{"text":"В Пушкине была бронь на 13.12, отмени её","intent":"cancel","kind":"past","ids":["p3"]}
+{"text":"Прошу перенести бронь в кафе с 18:00 на 18:30","intent":"reschedule","kind":"several","ids":["b","f"]}
+{"text":"Отмени стол на 18 декабря в баре","intent":"cancel","kind":"one","ids":["c"]}
+{"text":"Перенеси бронь в Маяке с воскресенья на субботу","intent":"reschedule","kind":"none","ids":[]}
+{"text":"Можно отменить бронирование в «Теремке»?","intent":"cancel","kind":"past","ids":["p2"]}
+{"text":"Отмени, пожалуйста, мой столик","intent":"cancel","kind":"several","ids":["a","b","c","d","e","f"]}
+{"text":"Передвинь сегодняшнюю бронь в Пушкине с 19:00 на 20:00","intent":"reschedule","kind":"one","ids":["a"]}
+{"text":"Перенеси бронь в баре «Этаж 8» на час позже","intent":"reschedule","kind":"none","ids":[]}

@@ -2,76 +2,76 @@ package main
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"concierge/internal/budget"
 	"concierge/internal/handlers"
 	"concierge/internal/models"
 	"concierge/internal/orgsearch"
 	"concierge/internal/parser"
 	"concierge/internal/service"
+	"concierge/pkg/asterisk"
+	"concierge/pkg/yandex"
 )
 
 func main() {
-	fmt.Println("☎️  Voice Agent Service - Голосовой агент на базе Yandex и Asterisk")
-
-	config, err := models.LoadConfig()
-	if err != nil {
-		log.Fatalf("❌ Ошибка загрузки конфигурации: %v", err)
+	if e := run(); e != nil {
+		log.Fatal(e)
 	}
-
-	callService, err := service.NewCallService(config)
+}
+func run() error {
+	cfg, err := models.LoadConfig()
 	if err != nil {
-		log.Fatalf("❌ Ошибка инициализации сервиса: %v", err)
+		return err
 	}
-	defer callService.Close()
-
-	resolver := orgsearch.New(config.APIKey, config.Folder, orgsearch.SitesFromEnv())
-	p := parser.New(config.APIKey, config.Folder, resolver)
-	callHandler := handlers.NewCallHandler(callService, p)
-	wsHandler := handlers.NewWSHandler(callService, p)
-	parseHandler := handlers.NewParseHandler(p)
-
+	limits, err := budget.Open(cfg.Limits)
+	if err != nil {
+		return err
+	}
+	defer limits.Close()
+	pbx, err := asterisk.New()
+	if err != nil {
+		return err
+	}
+	defer pbx.Close()
+	calls := &service.CallService{Config: cfg, PBX: pbx, RealtimeURL: yandex.URL}
+	resolver := orgsearch.New(cfg.APIKey, cfg.Folder, orgsearch.SitesFromEnv())
+	resolver.Reserve = limits.Search
+	p := parser.New(cfg.APIKey, cfg.Folder, resolver)
+	ws := &handlers.WSHandler{Service: calls, Budget: limits}
+	parse := handlers.NewParseHandler(p, limits)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	mux := http.NewServeMux()
-	mux.HandleFunc("/call/start", callHandler.HandleCallStart)
-	mux.HandleFunc("/ws", wsHandler.ServeWS)
-	mux.HandleFunc("/parse", parseHandler.HandleParse)
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
+	mux.Handle("/ws", handlers.Authorized(cfg.Token, http.HandlerFunc(ws.ServeWS)))
+	mux.Handle("/parse", handlers.Authorized(cfg.Token, http.HandlerFunc(parse.HandleParse)))
+	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("OK")) })
+	mux.HandleFunc("/ready", func(w http.ResponseWriter, r *http.Request) {
+		if !pbx.Ready(r.Context()) {
+			http.Error(w, "AMI unavailable", 503)
+			return
+		}
 		w.Write([]byte("OK"))
 	})
-
-	server := &http.Server{
-		Addr:    ":" + config.HTTPPort,
-		Handler: mux,
-	}
-
-	go func() {
-		log.Printf("🚀 HTTP сервер запущен на порту %s\n", config.HTTPPort)
-		log.Printf("📡 GET /call/start?phone_number=79914043003 — старт звонка (без событий)\n")
-		log.Printf("📡 WS /ws — подключение, затем {\"action\":\"start_call\",\"text\":\"...\"} или {\"action\":\"start_call\",\"phone_number\":\"7999...\",\"text\":\"...\"} — поток событий\n")
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("❌ Ошибка HTTP сервера: %v", err)
+	srv := &http.Server{Addr: ":" + cfg.HTTPPort, Handler: mux, ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384, BaseContext: func(net.Listener) context.Context { return ctx }}
+	result := make(chan error, 1)
+	go func() { result <- srv.ListenAndServe() }()
+	select {
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		return srv.Shutdown(shutdown)
+	case e := <-result:
+		if errors.Is(e, http.ErrServerClosed) {
+			return nil
 		}
-	}()
-
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	<-sigChan
-
-	log.Println("\n⚠️  Получен сигнал остановки, завершаем работу...")
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
-	if err := server.Shutdown(ctx); err != nil {
-		log.Printf("⚠️  Ошибка при остановке HTTP сервера: %v", err)
+		return e
 	}
-
-	log.Println("✅ Сервер остановлен")
 }

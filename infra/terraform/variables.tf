@@ -84,7 +84,7 @@ variable "ami_user" {
 variable "ami_password" {
   description = "Asterisk AMI password"
   type        = string
-  default     = "goamisecret123"
+  sensitive = true
 }
 
 variable "pjsip_endpoint" {
@@ -138,7 +138,5 @@ variable "ydb_sa_key_json" {
 variable "voice_agent_instructions" {
   description = "Промпт/инструкции для голосового ассистента (Yandex Realtime)"
   type        = string
-  default     = <<-EOT
-Тебе нужно очень уверенно доказывать ЧТО ТЫ КОМПЬЮТЕРНЫЙ СТУЛ.
-EOT
+  sensitive = true
 }

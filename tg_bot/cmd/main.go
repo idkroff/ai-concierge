@@ -8,14 +8,15 @@ import (
 	"syscall"
 	"time"
 
+	tele "gopkg.in/telebot.v3"
+
 	"tg_bot/config"
 	"tg_bot/internal/bot"
 	"tg_bot/internal/caller"
-	"tg_bot/internal/repo/memory"
-	ydbRepo "tg_bot/internal/repo/ydb"
+	"tg_bot/internal/llm"
+	"tg_bot/internal/repo/quota"
+	"tg_bot/internal/repo/ydb"
 	"tg_bot/internal/usecase"
-
-	tele "gopkg.in/telebot.v3"
 )
 
 func main() {
@@ -23,48 +24,53 @@ func main() {
 	if err != nil {
 		log.Fatalf("load config: %v", err)
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-
-	ydbClient, err := ydbRepo.NewClient(ctx, cfg.YDBDSN, cfg.YDBSAKeyFile)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	var model usecase.Model
+	if cfg.MemoryEnabled {
+		model, err = llm.NewClient(llm.Config{APIKey: cfg.APIKey, FolderID: cfg.FolderID, BaseURL: cfg.BaseURL, ModelURI: cfg.ModelURI, EmbModelURI: cfg.EmbModelURI, Timeout: cfg.LLMTimeout})
+		if err != nil {
+			log.Fatal("invalid AI client configuration")
+		}
+	}
+	initCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	store, err := ydb.New(initCtx, cfg.YDBDSN, cfg.YDBSAKeyFile)
+	cancel()
 	if err != nil {
-		log.Fatalf("ydb connect: %v", err)
+		log.Fatal("unable to connect to YDB or initialize tables")
 	}
-	defer func() { _ = ydbClient.Close(ctx) }()
-
-	if err := ydbClient.EnsureTables(ctx); err != nil {
-		log.Fatalf("ydb ensure tables: %v", err)
+	defer func() {
+		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = store.Close(c)
+	}()
+	if cfg.StateDir != "" {
+		ledger, err := quota.New(store.Calls, cfg.StateDir, cfg.CallerAuthToken)
+		if err != nil {
+			log.Fatal("unable to open protected quota journal")
+		}
+		store.Calls = ledger
 	}
-
-	sessionRepo := memory.NewSessionRepository()
-	userRepo := ydbRepo.NewUserRepository(ydbClient)
-	usedCallsRepo := ydbRepo.NewUsedCallsRepository(ydbClient)
-	callerClient := caller.NewClient(cfg.CallerServiceURL)
-
-	callUC := usecase.NewCallUsecase(sessionRepo, callerClient)
-	userUC := usecase.NewUserUsecase(userRepo)
-
-	b, err := tele.NewBot(tele.Settings{
-		Token:  cfg.BotToken,
-		Poller: &tele.LongPoller{Timeout: 3 * time.Second},
+	b, err := tele.NewBot(tele.Settings{URL: cfg.TelegramAPIURL,
+		Token: cfg.BotToken, Poller: &tele.LongPoller{Timeout: 3 * time.Second},
+		Client:  telegramClient(cfg.TelegramLocalPort, cfg.TelegramProxyURL),
+		OnError: func(error, tele.Context) { log.Println("telegram: request failed") },
 	})
 	if err != nil {
-		log.Fatalf("create bot: %v", err)
+		log.Fatal("unable to initialize Telegram bot")
 	}
-
-	h := bot.NewHandler(callUC, userUC, usedCallsRepo, ctx)
+	h := bot.NewHandler(ctx, cfg, store, caller.NewClient(cfg.CallerServiceURL, cfg.CallerAuthToken), model)
 	h.Register(b)
-
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-
+	if path := os.Getenv("BOT_READY_FILE"); path != "" {
+		if err := os.WriteFile(path, []byte("ready\n"), 0600); err != nil {
+			log.Fatal("cannot set readiness marker")
+		}
+		defer os.Remove(path)
+	}
+	log.Println("bot ready")
 	go b.Start()
-	log.Println("Bot started")
-
-	<-sigChan
-	log.Println("Shutting down...")
-	cancel()
+	<-ctx.Done()
 	b.Stop()
-
-	log.Println("Graceful shutdown complete")
+	h.Wait()
+	log.Println("bot stopped")
 }

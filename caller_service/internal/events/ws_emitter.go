@@ -1,8 +1,8 @@
 package events
 
 import (
-	"log"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 )
@@ -23,8 +23,9 @@ func (e *WSEmitter) Emit(ev Event) {
 	if e.conn == nil {
 		return
 	}
+	e.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 	if err := e.conn.WriteJSON(ev); err != nil {
-		log.Printf("[events] WS write: %v", err)
+		e.conn.Close()
 		return
 	}
 }
