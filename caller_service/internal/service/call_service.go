@@ -102,13 +102,14 @@ waiting:
 	if ai.Respond() != nil {
 		return "", errors.New("greeting")
 	}
-	return converse(ctx, c, session, ai)
+	return converse(ctx, c, session, ai, session.Play)
 }
 
-func converse(ctx context.Context, c Call, s *asterisk.Session, ai *yandex.Client) (string, error) {
+func converse(ctx context.Context, c Call, s *asterisk.Session, ai *yandex.Client, play func([]byte) error) (string, error) {
 	in := audio.NewStreamingResampler(8000, yandex.InputRate)
 	out := audio.NewStreamingResampler(yandex.OutputRate, 8000)
 	var t turn
+	dialog := dialogue{task: c.Task, customer: models.CustomerName(c.Task), interactive: c.Interactive}
 	var asr inputTranscript
 	var pending, toolID string
 	var timeout, repeat <-chan time.Time
@@ -148,7 +149,7 @@ func converse(ctx context.Context, c Call, s *asterisk.Session, ai *yandex.Clien
 			emit(events.NewClarificationTimeout(c.ID, pending))
 			pending, toolID, timeout, repeat = "", "", nil, nil
 		case <-repeat:
-			if s.Play(filler) != nil {
+			if play(filler) != nil {
 				return "", interrupted
 			}
 			repeat = time.After(9 * time.Second)
@@ -194,7 +195,11 @@ func converse(ctx context.Context, c Call, s *asterisk.Session, ai *yandex.Clien
 			switch ev.Type {
 			case "input_audio_buffer.speech_started":
 				asr.newSpeech = true
-				if pending == "" && s.Play([]byte{}) != nil {
+				if len(t.speech.held) > 0 || t.speech.authorized {
+					t.speech.interrupted = true
+					t.speech.held = nil
+				}
+				if pending == "" && play([]byte{}) != nil {
 					return "", interrupted
 				}
 				emit(events.NewYandexSpeechStarted(c.ID))
@@ -207,13 +212,21 @@ func converse(ctx context.Context, c Call, s *asterisk.Session, ai *yandex.Clien
 				}
 				c.stats.downlink.Add(b)
 				pcm, e := out.Resample(b)
-				if e != nil || len(pcm) > 0 && s.Play(pcm) != nil {
+				if e != nil || t.speech.audio(pcm, play) != nil {
 					return "", interrupted
 				}
 			case "response.output_audio_transcript.delta", "response.output_text.delta":
 				t.addText(ev)
 			case "response.output_audio_transcript.done", "response.output_text.done":
 				t.addText(ev)
+				// Never pass a partial delta through the early-release path.
+				complete := ev.Transcript
+				if ev.Type == "response.output_text.done" && t.transcript == "" {
+					complete = ev.Text
+				}
+				if t.speech.check(spokenText(complete), &dialog, c.stats, play) != nil {
+					return "", interrupted
+				}
 			case "response.function_call_arguments.delta":
 				t.args += ev.Delta
 			case "response.function_call_arguments.done":
@@ -231,11 +244,40 @@ func converse(ctx context.Context, c Call, s *asterisk.Session, ai *yandex.Clien
 					return "", interrupted
 				}
 				spoken := t.finish(ev)
-				if spoken != "" {
-					emit(events.NewYandexTextDelta(c.ID, spoken))
+				if ev.Response.Status == "cancelled" || ev.Response.Status == "incomplete" {
+					t.speech.interrupted = true
+					t.speech.held = nil
+				}
+				if t.speech.check(spoken, &dialog, c.stats, play) != nil {
+					return "", interrupted
+				}
+				if len(t.speech.held) > 0 && spoken == "" {
+					t.speech.blocked = true
+				}
+				if record := t.speech.record(spoken); record != "" {
+					emit(events.NewYandexTextDelta(c.ID, record))
 					c.stats.OutputTurns++
 				}
 				emit(events.NewYandexResponseDone(c.ID))
+				if t.speech.blocked {
+					c.stats.SpeechBlocked++
+					if !t.speech.interrupted && !dialog.correct(ai) {
+						return "", errors.New("role_guard")
+					}
+					t = turn{}
+					continue
+				}
+				if t.speech.interrupted {
+					t = turn{}
+					continue
+				}
+				if (!dialog.announced || dialog.correcting) && spoken != "" && !strings.Contains(strings.ToLower(spoken), "до свидания") {
+					dialog.announced = true
+					dialog.correcting = false
+					if ai.UpdateInstructions(models.ContinueInstructions(time.Now(), c.Interactive, c.Task)) != nil {
+						return "", errors.New("instructions_update")
+					}
+				}
 				if c.Interactive && pending == "" && t.tool.CallID != "" && t.tool.Name == "ask_principal" {
 					var a struct{ Question string }
 					if json.Unmarshal([]byte(t.tool.Arguments), &a) != nil || strings.TrimSpace(a.Question) == "" {
@@ -244,14 +286,14 @@ func converse(ctx context.Context, c Call, s *asterisk.Session, ai *yandex.Clien
 					pending = uuid.NewString()
 					toolID = t.tool.CallID
 					emit(events.NewClarificationRequest(c.ID, pending, a.Question))
-					if s.Play(filler) != nil {
+					if play(filler) != nil {
 						return "", interrupted
 					}
 					timeout = time.After(30 * time.Second)
 					repeat = time.After(9 * time.Second)
 				} else if pending == "" && ev.Response.Status != "cancelled" && strings.Contains(strings.ToLower(spoken), "до свидания") {
 					finishing = true
-					if s.Play(nil) != nil {
+					if play(nil) != nil {
 						return "", interrupted
 					}
 				}

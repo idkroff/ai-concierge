@@ -49,7 +49,7 @@ func (p *Parser) Parse(ctx context.Context, message string) (*Result, error) {
 		fields[name] = map[string]string{"type": "string"}
 	}
 	body, _ := json.Marshal(map[string]any{
-		"model": "gpt://" + p.folderID + "/aliceai-llm-flash", "temperature": 0, "max_tokens": 512,
+		"model": "gpt://" + p.folderID + "/qwen3.6-35b-a3b", "reasoning_effort": "none", "temperature": 0, "max_tokens": 400,
 		"messages":        []map[string]string{{"role": "system", "content": prompt}, {"role": "user", "content": message}},
 		"response_format": map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "call", "schema": map[string]any{"type": "object", "properties": fields, "required": []string{"phone_number", "organization", "context", "address"}, "additionalProperties": false}}},
 	})

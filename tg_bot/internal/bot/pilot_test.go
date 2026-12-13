@@ -102,6 +102,21 @@ func TestPilotBooking(t *testing.T) {
 		}
 		t.Log("verified", expected)
 	}
+	mode := os.Getenv("PILOT_TEST_MODE")
+	if mode == "refusal" || mode == "no_answer" {
+		expected := "Ресторан отказал"
+		if mode == "no_answer" {
+			expected = "Не дозвонились"
+		}
+		confirm(r, expected)
+		c.message("/bookings", "Активных броней нет")
+		if n, e := store.Calls.GetTodayCount(ctx, uid); e != nil || n != 1 {
+			t.Fatal("failed attempt not charged once")
+		}
+		warning := c.message("/forget", "Активных броней: 0")
+		c.click(warning.data["fa"], "Память очищена")
+		return
+	}
 	confirm(r, "подтверждена")
 	if n, e := store.Calls.GetTodayCount(ctx, uid); e != nil || n != 1 {
 		t.Fatal("invalid daily call count")
@@ -120,7 +135,7 @@ func TestPilotBooking(t *testing.T) {
 		t.Fatal("another call was debited")
 	}
 	wantActive := "1"
-	switch os.Getenv("PILOT_TEST_MODE") {
+	switch mode {
 	case "changes":
 		confirm(c.message("Перенеси встречу в ресторане на час позже", "19:00 → 20:00"), "20:00")
 		details := c.message("/bookings", "20:00")

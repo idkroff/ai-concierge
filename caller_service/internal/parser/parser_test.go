@@ -26,8 +26,11 @@ func TestStructuredPreview(t *testing.T) {
 	p := New("test", "folder", resolver)
 	reply := Result{PhoneNumber: "70000000000", Context: "столик на двоих"}
 	p.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
-		var req struct{ Model string }
-		if r.URL.String() != endpoint || r.Header.Get("Authorization") != "Bearer test" || r.Header.Get("x-folder-id") != "folder" || r.Header.Get("x-data-logging-enabled") != "false" || json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != "gpt://folder/aliceai-llm-flash" {
+		var req struct {
+			Model  string
+			Effort string `json:"reasoning_effort"`
+		}
+		if r.URL.String() != endpoint || r.Header.Get("Authorization") != "Bearer test" || r.Header.Get("x-folder-id") != "folder" || r.Header.Get("x-data-logging-enabled") != "false" || json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != "gpt://folder/qwen3.6-35b-a3b" || req.Effort != "none" {
 			t.Error("wrong request")
 		}
 		data, _ := json.Marshal(reply)

@@ -7,9 +7,10 @@ import (
 )
 
 // Keep the rendered speech and generated text separate until response.done.
-// Streaming audio is forwarded immediately. Incomplete tool wrappers are never
+// Playout is gated on finalized text. Incomplete tool wrappers are never
 // emitted to Telegram as the assistant's speech.
 type turn struct {
+	speech           speechGate
 	text, transcript string
 	tool             yandex.Item
 	args             string

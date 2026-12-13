@@ -60,3 +60,17 @@ func TestAddress(t *testing.T) {
 		t.Fatal("mixed branches")
 	}
 }
+
+func TestFormattedContact(t *testing.T) {
+	// Real Search API punctuation with a synthetic subscriber number.
+	s := "**\\+7\u00a0495\u202f000‑00–33** — телефон ресторана. [1][3]\n\nАдрес: Тверской бульвар, 26А. [1][3]"
+	got, err := parseContact(s)
+	if err != nil || got.Phone != "74950000033" || got.Address != "Тверской бульвар, 26А" || got.DisplayName == "" {
+		t.Fatal(got, err)
+	}
+	for _, invalid := range []string{s + "\nДругой филиал 8(495)000-00-34", "Код 749500000330", "Адрес неизвестен"} {
+		if _, err := parseContact(invalid); err == nil {
+			t.Error("unsafe destination")
+		}
+	}
+}

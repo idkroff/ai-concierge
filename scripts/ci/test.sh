@@ -21,6 +21,8 @@ for module in caller_service tg_bot; do
             # Compile the live probes with vet but never execute any of their tests.
             "${go_clean[@]}" go vet -mod=readonly -tags=eval,pilot ./...
             "${go_clean[@]}" go test -mod=readonly -tags=eval,pilot -run '^$' ./internal/llm ./internal/bot
+            # Only the loopback outage suite. No live credentials enter this process.
+            "${go_clean[@]}" go test -mod=readonly -tags=pilot -race -count=1 -timeout 90s -run '^TestTC32NetworkFaults$' ./internal/bot
         fi
     )
 done

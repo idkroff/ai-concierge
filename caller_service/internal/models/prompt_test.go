@@ -55,3 +55,19 @@ func TestCustomerIsNotSpeaker(t *testing.T) {
 		t.Fatal("legitimate task refused")
 	}
 }
+
+func TestContinueDoesNotReintroduceSpeaker(t *testing.T) {
+	task, ok := PrepareTask("Забронируй стол на двоих." + namePrefix + "Анна" + nameSuffix)
+	if !ok || CustomerName(task) != "Анна" {
+		t.Fatal("missing recipient")
+	}
+	for _, tools := range []bool{false, true} {
+		prompt := ContinueInstructions(time.Now(), tools, task)
+		if strings.Contains(prompt, "Здравствуйте") || strings.Contains(prompt, customerField) || !strings.Contains(prompt, "Бронь на имя Анна") || strings.Contains(prompt, "ask_principal") != tools {
+			t.Fatal(prompt)
+		}
+	}
+	if CustomerName("В разговоре назвали Анну.") != "" {
+		t.Fatal("free text inferred as identity")
+	}
+}

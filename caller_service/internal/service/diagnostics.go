@@ -12,6 +12,8 @@ import (
 // Only allow-listed labels and aggregate counters leave the call. Unknown
 // server event names and raw errors can contain identifiers or user data.
 type summary struct {
+	SpeechBlocked    int            `json:"speech_blocked"`
+	MaxAudioHoldMS   int64          `json:"max_audio_hold_ms"`
 	Kind             string         `json:"kind"`
 	Result           string         `json:"result"`
 	DurationMS       int64          `json:"duration_ms"`
@@ -51,7 +53,7 @@ func (m *summary) report(start time.Time, reason string, err error) []byte {
 		}
 	} else {
 		switch err.Error() {
-		case "realtime_setup", "asterisk", "realtime", "greeting", "voice_stream", "invalid_question", "input_overrun":
+		case "realtime_setup", "asterisk", "realtime", "greeting", "voice_stream", "invalid_question", "input_overrun", "role_guard", "instructions_update":
 			m.Result = err.Error()
 		}
 	}

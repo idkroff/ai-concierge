@@ -96,7 +96,7 @@ type genChunk struct {
 }
 
 var (
-	rePhone  = regexp.MustCompile(`(?:\+7|\b8|\b7)[\s\-(]*\d{3}[\s\-)]*\d{3}[\s\-]*\d{2}[\s\-]*\d{2}`)
+	rePhone  = regexp.MustCompile(`(?:\+7|\b[78])[\p{Zs}\t\p{Pd}(]*\d{3}[\p{Zs}\t\p{Pd})]*\d{3}[\p{Zs}\t\p{Pd}]*\d{2}[\p{Zs}\t\p{Pd}]*\d{2}\b`)
 	nonDigit = regexp.MustCompile(`\D`)
 	reCite   = regexp.MustCompile(`\[\d+\]`)
 )
@@ -106,10 +106,23 @@ func (r *Resolver) Resolve(ctx context.Context, query string) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	phoneMatch := rePhone.FindString(answer)
+	return parseContact(answer)
+}
+
+func parseContact(answer string) (*Result, error) {
+	// Search returns Markdown, including escaped plus signs and non-breaking
+	// spaces. Never guess which of several different branches was intended.
+	answer = strings.NewReplacer(`\+`, "+", `\(`, "(", `\)`, ")", `\-`, "-").Replace(answer)
+	matches := rePhone.FindAllString(answer, -1)
+	if len(matches) == 0 {
+		return nil, fmt.Errorf("телефон организации не найден")
+	}
+	phoneMatch := matches[0]
 	phone := normalize(phoneMatch)
-	if phone == "" {
-		return nil, fmt.Errorf("телефон организации %q не найден", query)
+	for _, other := range matches[1:] {
+		if normalize(other) != phone {
+			return nil, fmt.Errorf("несколько номеров, уточните адрес филиала")
+		}
 	}
 	return &Result{
 		Address:     extractAddress(answer),

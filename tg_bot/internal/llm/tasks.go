@@ -151,6 +151,11 @@ func (c *Client) JudgeExpected(ctx context.Context, t entity.TaskType, tr []usec
 		if strings.TrimSpace(e.Text) == "" || (e.Role != usecase.RoleAgent && e.Role != usecase.RoleCallee) {
 			continue
 		}
+		// Blocked assistant generations are kept for the user's audit trail
+		// but did not reach the other party.
+		if e.Role == usecase.RoleAgent && (strings.HasPrefix(e.Text, "[Реплика заблокирована") || strings.HasPrefix(e.Text, "[Аудио без проверяемого")) {
+			continue
+		}
 		if e.Role == usecase.RoleCallee {
 			callee = true
 		}

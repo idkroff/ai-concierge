@@ -134,6 +134,10 @@ func (c *Client) SendPCM(pcm []byte) error {
 	return c.write(map[string]any{"type": "input_audio_buffer.append", "audio": pcm})
 }
 
+// Only change the instructions. Keep the existing voice, VAD and tools.
+func (c *Client) UpdateInstructions(text string) error {
+	return c.write(map[string]any{"type": "session.update", "session": map[string]string{"type": "realtime", "instructions": text}})
+}
 func (c *Client) Respond() error { return c.write(map[string]string{"type": "response.create"}) }
 func (c *Client) Answer(id, answer string) error {
 	if err := c.write(map[string]any{"type": "conversation.item.create", "item": map[string]string{"type": "function_call_output", "call_id": id, "output": answer}}); err != nil {

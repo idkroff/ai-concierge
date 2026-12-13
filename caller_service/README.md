@@ -81,7 +81,7 @@ sh config/test-entrypoint.sh
 
 Для проверки реальной АТС в изолированном сетевом пространстве запустите только контейнер Asterisk с `SIP_ENABLED=false`. С тем же тестовым `AMI_PASSWORD` и `SIP_ENABLED=false` в той же сети выполните `go run ./diagnostics/loopback`. Порт 9092 должен быть свободен. Программа проверяет AMI, инициирует только локальную линию PJSIP, ждёт ненулевого аудио из записи hello-world.gsm и завершает соединение. Она не читает ключи AI Studio.
 
-Применены [Alice AI LLM Flash и Speech Realtime Max TTS Live](https://aistudio.yandex.ru/ru/docs/ai-studio/concepts/generation/models), [протокол Realtime](https://aistudio.yandex.ru/ru/docs/ai-studio/realtime/), [голос irina с амплуа neutral](https://aistudio.yandex.ru/ru/docs/speechkit/tts/voices), [GenSearch](https://aistudio.yandex.ru/ru/docs/search-api/api-ref/GenSearch/search), [AMI Originate](https://docs.asterisk.org/Asterisk_20_Documentation/API_Documentation/AMI_Actions/Originate/) и [AudioSocket](https://docs.asterisk.org/Configuration/Channel-Drivers/AudioSocket/).
+Применены [Qwen3.6 35B и Speech Realtime Max TTS Live](https://aistudio.yandex.ru/ru/docs/ai-studio/concepts/generation/models), [протокол Realtime](https://aistudio.yandex.ru/ru/docs/ai-studio/realtime/), [голос irina с амплуа neutral](https://aistudio.yandex.ru/ru/docs/speechkit/tts/voices), [GenSearch](https://aistudio.yandex.ru/ru/docs/search-api/api-ref/GenSearch/search), [AMI Originate](https://docs.asterisk.org/Asterisk_20_Documentation/API_Documentation/AMI_Actions/Originate/) и [AudioSocket](https://docs.asterisk.org/Configuration/Channel-Drivers/AudioSocket/).
 
 ## Диагностика звука
 
