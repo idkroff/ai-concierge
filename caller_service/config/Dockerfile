@@ -6,6 +6,10 @@ RUN apk upgrade --no-cache && apk add --no-cache asterisk asterisk-sample-config
     && printf '%s\n' 'noload = chan_iax2.so' 'noload = chan_unistim.so' 'noload = chan_console.so' 'noload = cdr_csv.so' 'noload = cdr_sqlite3_custom.so' 'noload = cel_sqlite3_custom.so' 'noload = res_http_media_cache.so' >> /etc/asterisk/modules.conf \
     && test -f /usr/share/asterisk/sounds/en/hello-world.gsm \
     && test -f /usr/lib/asterisk/modules/app_audiosocket.so \
+    && test -f /usr/lib/asterisk/modules/app_talkdetect.so \
+    && test -f /usr/lib/asterisk/modules/format_sln.so \
+    && dd if=/dev/zero of=/usr/share/asterisk/sounds/concierge-intro.sln bs=16000 count=7 \
+    && dd if=/dev/zero of=/usr/share/asterisk/sounds/concierge-turn.sln bs=16000 count=15 \
     && test -f /usr/lib/asterisk/modules/res_audiosocket.so
 COPY --chown=10002:10002 asterisk/ /etc/asterisk/
 COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/
