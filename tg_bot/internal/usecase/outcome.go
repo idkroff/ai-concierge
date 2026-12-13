@@ -48,10 +48,14 @@ func (u *BookingUsecase) judge(ctx context.Context, t *Task, upd CallUpdate) (st
 	if upd.EndReason == "cancelled" && !slices.ContainsFunc(upd.Transcript, func(line TranscriptEntry) bool { return line.Role == RoleCallee && strings.TrimSpace(line.Text) != "" }) {
 		return "cancelled", Outcome{}
 	}
-	if upd.EndReason == "no_answer" || upd.EndReason == "audiosocket_timeout" || upd.EndReason == "timeout" || upd.Error != "" || upd.EndReason == "error" {
+	if upd.EndReason == "no_answer" || upd.EndReason == "audiosocket_timeout" || upd.EndReason == "timeout" {
 		return "no_answer", Outcome{}
 	}
-	if upd.EndReason != "farewell" && upd.EndReason != "abonent_hangup" && upd.EndReason != "cancelled" {
+	switch upd.EndReason {
+	case "farewell", "abonent_hangup", "cancelled", "role_guard", "conversation_timeout", "voice_error":
+		// If the other party spoke, its actual decision can precede a failure
+		// in the assistant's closing turn. Check the conversation separately.
+	default:
 		return "interrupted", Outcome{}
 	}
 	for _, line := range upd.Transcript {
@@ -90,7 +94,19 @@ func (u *BookingUsecase) judge(ctx context.Context, t *Task, upd CallUpdate) (st
 	return "interrupted", Outcome{}
 }
 
-func (u *BookingUsecase) OnCallEnded(ctx context.Context, call *LiveCall, upd CallUpdate) Reply {
+func (u *BookingUsecase) OnCallEnded(ctx context.Context, call *LiveCall, upd CallUpdate) (reply Reply) {
+	var warning string
+	switch upd.EndReason {
+	case "role_guard":
+		warning = "Защита остановила звонок, чтобы помощник не выдал себя за клиента."
+	case "voice_error", "error":
+		warning = "Произошёл сбой голосового сервиса. Перед повтором проверьте результат разговора."
+	case "conversation_timeout":
+		warning = "Время разговора истекло."
+	}
+	if warning != "" {
+		defer func() { reply.Text += "\n" + warning }()
+	}
 	t := call.Task
 	outcome, out := u.judge(ctx, t, upd)
 	u.Log(t.UserID, t, "call_result", map[string]any{"call_id": call.ID, "end_reason": upd.EndReason, "agreed": outcome == "agreed", "refused": outcome == "refused", "status": outcome}, time.Now())

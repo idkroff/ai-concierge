@@ -8,9 +8,9 @@ import (
 
 func TestMoscowCalendar(t *testing.T) {
 	for _, test := range []struct{ utc, today, next, clock string }{
-		{"2026-12-13T19:52:00Z", "воскресенье, 13 декабря 2026 года (13.12.2026)", "понедельник, 14 декабря 2026 года (14.12.2026)", "22:52"},
-		{"2026-12-30T21:05:00Z", "четверг, 31 декабря 2026 года (31.12.2026)", "пятница, 1 января 2027 года (01.01.2027)", "00:05"},
-		{"2028-02-28T15:00:00Z", "понедельник, 28 февраля 2028 года (28.02.2028)", "вторник, 29 февраля 2028 года (29.02.2028)", "18:00"},
+		{"2026-12-13T19:52:00Z", "воскресенье, 13 декабря 2026 года", "понедельник, 14 декабря 2026 года", "22:52"},
+		{"2026-12-30T21:05:00Z", "четверг, 31 декабря 2026 года", "пятница, 1 января 2027 года", "00:05"},
+		{"2028-02-28T15:00:00Z", "понедельник, 28 февраля 2028 года", "вторник, 29 февраля 2028 года", "18:00"},
 	} {
 		at, err := time.Parse(time.RFC3339, test.utc)
 		if err != nil {
@@ -69,5 +69,26 @@ func TestContinueDoesNotReintroduceSpeaker(t *testing.T) {
 	}
 	if CustomerName("В разговоре назвали Анну.") != "" {
 		t.Fatal("free text inferred as identity")
+	}
+}
+
+func TestSpokenDatesForBookingAndChange(t *testing.T) {
+	at := time.Date(2026, 12, 14, 11, 0, 0, 0, moscow)
+	task := "У клиента есть бронь на 15.12.2026 19:00. Перенеси её на 03.01.2027 20:30."
+	for _, prompt := range []string{BuildInstructions(at, false, task), ContinueInstructions(at, false, task)} {
+		if shortDate.MatchString(prompt) || !strings.Contains(prompt, "15 декабря в 19:00") || !strings.Contains(prompt, "3 января 2027 года в 20:30") {
+			t.Fatal("numeric month or changed date in phone instructions", prompt)
+		}
+	}
+	for text, want := range map[string]bool{
+		"На 15.12 в 19:00": true, "На 3.01.2027 в 20:30": true, "Бронь на 15 декабря в 19:00": false,
+		"Восемь вечера": false, "Бронь на 30.12.": true, "Сумма 1234.99": false,
+	} {
+		if got := AmbiguousDate(task, text); got != want {
+			t.Errorf("%s: got blocked=%v", text, got)
+		}
+	}
+	if AmbiguousDate("Узнай цену.", "15.12 рубля.") {
+		t.Fatal("no booking timestamp in this conversation")
 	}
 }

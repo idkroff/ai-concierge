@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"strconv"
 	"strings"
@@ -13,7 +14,35 @@ import (
 	"tg_bot/internal/usecase"
 )
 
+const bookingsPageSize = 10
+const expiredBookingsPage = "Список броней изменился. Откройте /bookings ещё раз."
+
 func (h *Handler) bookings(ctx context.Context, uid int64) usecase.Reply {
+	return h.bookingsPage(ctx, uid, 0, "")
+}
+
+// Bind navigation to an ordered snapshot, not an array index stored on the
+// session. An old list must never point at a different user's bookings.
+func bookingsSnapshot(uid int64, items []entity.Booking) string {
+	h := sha256.New()
+	fmt.Fprintln(h, uid)
+	for _, b := range items {
+		fmt.Fprintf(h, "%q %d %d\n", b.ID, b.StartsAt.UnixMicro(), b.UpdatedAt.UnixMicro())
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)[:12])
+}
+
+// Normal 26-byte booking IDs keep the existing callback format. Resolve
+// oversized legacy IDs only within the sender's active bookings.
+func bookingButtonID(id string) string {
+	if len(id) <= 60 && !strings.HasPrefix(id, "~") && !strings.ContainsAny(id, "\r\n") {
+		return id
+	}
+	digest := sha256.Sum256([]byte(id))
+	return fmt.Sprintf("~%x", digest[:16])
+}
+
+func (h *Handler) bookingsPage(ctx context.Context, uid int64, page int, snapshot string) usecase.Reply {
 	items, err := h.store.Bookings.ListActive(ctx, uid, time.Now())
 	if err != nil {
 		return memoryError(err)
@@ -21,10 +50,34 @@ func (h *Handler) bookings(ctx context.Context, uid int64) usecase.Reply {
 	if len(items) == 0 {
 		return usecase.Text("Активных броней нет")
 	}
+	pages := 1 + (len(items)-1)/bookingsPageSize
+	version := bookingsSnapshot(uid, items)
+	if page < 0 || page >= pages || snapshot != "" && version != snapshot {
+		return usecase.Text(expiredBookingsPage)
+	}
 	r := usecase.Text("Ваши брони")
-	for i, b := range items {
-		r.Text += fmt.Sprintf("\n%d. %s · %s · гостей: %d · подтверждена", i+1, b.Restaurant, b.StartsAt.In(usecase.Moscow).Format("02.01.2006 15:04"), b.Guests)
-		r.Row(usecase.Button{Label: fmt.Sprintf("Подробнее · %d", i+1), Key: "bk", Data: b.ID})
+	if pages > 1 {
+		r.Text += fmt.Sprintf(" · %d/%d", page+1, pages)
+	}
+	start := page * bookingsPageSize
+	for i := start; i < min(start+bookingsPageSize, len(items)); i++ {
+		b := items[i]
+		name, rest := splitTelegramText(strings.Join(strings.Fields(b.Restaurant), " "), 300)
+		if rest != "" {
+			name += "…"
+		}
+		r.Text += fmt.Sprintf("\n%d. %s · %s · гостей: %d · подтверждена", i+1, name, b.StartsAt.In(usecase.Moscow).Format("02.01.2006 15:04"), b.Guests)
+		r.Row(usecase.Button{Label: fmt.Sprintf("Подробнее · %d", i+1), Key: "bk", Data: bookingButtonID(b.ID)})
+	}
+	var nav []usecase.Button
+	if page > 0 {
+		nav = append(nav, usecase.Button{Label: "‹ Назад", Key: "bp", Data: strconv.Itoa(page-1) + "|" + version})
+	}
+	if page+1 < pages {
+		nav = append(nav, usecase.Button{Label: "Далее ›", Key: "bp", Data: strconv.Itoa(page+1) + "|" + version})
+	}
+	if len(nav) > 0 {
+		r.Row(nav...)
 	}
 	return r
 }
@@ -36,6 +89,13 @@ func (h *Handler) callback(ctx context.Context, c tele.Context, s *session, user
 	r := usecase.Text(usecase.Closed)
 	edit := false
 	switch key {
+	case "bp":
+		page, err := strconv.Atoi(id)
+		if err != nil || page < 0 || strconv.Itoa(page) != id || len(arg) != 24 {
+			return c.Send(expiredBookingsPage)
+		}
+		r = h.bookingsPage(ctx, uid, page, arg)
+		edit = true
 	case "pg":
 		page, err := strconv.Atoi(data)
 		if err != nil {
@@ -50,21 +110,43 @@ func (h *Handler) callback(ctx context.Context, c tele.Context, s *session, user
 		r = h.erase(ctx, s, uid, key, data)
 		edit = true
 	case "bk", "ic":
-		b, err := h.store.Bookings.Get(ctx, uid, data)
+		if data == "" || len(data) > 60 {
+			return c.Send(usecase.MissingBooking)
+		}
+		bookingID := data
+		if strings.HasPrefix(data, "~") {
+			items, err := h.store.Bookings.ListActive(ctx, uid, time.Now())
+			if err != nil {
+				return c.Send(memoryError(err).Text)
+			}
+			bookingID = ""
+			for _, item := range items {
+				if bookingButtonID(item.ID) == data {
+					bookingID = item.ID
+					break
+				}
+			}
+			if bookingID == "" {
+				return c.Send(usecase.MissingBooking)
+			}
+		}
+		b, err := h.store.Bookings.Get(ctx, uid, bookingID)
 		if err != nil {
 			return c.Send(memoryError(err).Text)
 		}
+		if b.UserID != uid || b.Status != "confirmed" || !b.StartsAt.After(time.Now()) {
+			return c.Send(usecase.MissingBooking)
+		}
 		if key == "ic" {
-			if b.Status != "confirmed" || !b.StartsAt.After(time.Now()) {
-				return c.Send(usecase.MissingBooking)
-			}
 			return c.Send(calendar(*b))
 		}
 		history, err := h.store.Bookings.History(ctx, uid, b.ID)
 		if err != nil {
 			return c.Send(memoryError(err).Text)
 		}
-		r = usecase.BookingCard(*b, history)
+		card := *b
+		card.ID = bookingButtonID(b.ID)
+		r = usecase.BookingCard(card, history)
 	case "rt":
 		if s.call == nil && s.retry != nil && s.retry.ID == data {
 			r = h.booking.Retry(ctx, &s.Dialog, s.retry)

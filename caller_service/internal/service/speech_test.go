@@ -15,18 +15,24 @@ import (
 	"concierge/internal/events"
 	"concierge/internal/models"
 	"concierge/pkg/asterisk"
+	"concierge/pkg/audio"
 	"concierge/pkg/yandex"
 	"github.com/gorilla/websocket"
 )
 
 func TestIdentityFilter(t *testing.T) {
 	d := dialogue{customer: "Анна", announced: true}
-	for _, text := range []string{"Здравствуйте, меня зовут Анна. Хочу забронировать столик.", "МЕНЯ зовут Алёна", "Моё имя — Анна.", "Я — Анна!", "Говорит Анна.", "Это Анна, я насчёт брони.", "С вами Анна.", "Я клиентка", "У меня бронь на завтра", "Оформите на моё имя.", "Я не робот!", "Добрый день! Клиент просит стол на двоих."} {
+	for _, line := range []string{"У меня есть бронь на завтра на двоих", "Я бронировала у вас столик.", "Отмените мою бронь."} {
+		if !d.unsafe(line) {
+			t.Errorf("accepted personal booking claim %q", line)
+		}
+	}
+	for _, text := range []string{"Здравствуйте, меня зовут Анна. Хочу забронировать столик.", "МЕНЯ зовут Алёна", "Моё имя — Анна.", "Я — Анна!", "Говорит Анна.", "Это Анна, я насчёт брони.", "С вами Анна.", "Я клиентка", "У меня бронь на завтра", "Оформите на моё имя.", "Я не робот!", "Добрый день! Я Анна."} {
 		if !d.unsafe(text) {
 			t.Errorf("accepted %q", text)
 		}
 	}
-	for _, text := range []string{"Бронь на имя Анна.", "Клиента зовут Анна.", "Я голосовой помощник клиента.", "Для Анны, на двоих.", "Клиент просит перенести бронь."} {
+	for _, text := range []string{"Добрый день! Клиент просит стол на двоих.", "Здравствуйте. Я голосовой помощник клиента.", "Бронь на имя Анна.", "Клиента зовут Анна.", "Я голосовой помощник клиента.", "Для Анны, на двоих.", "Клиент просит перенести бронь."} {
 		if d.unsafe(text) {
 			t.Errorf("refused %q", text)
 		}
@@ -68,9 +74,9 @@ func (s *transcriptSink) Emit(e events.Event) {
 
 const first = "Здравствуйте! Я голосовой помощник клиента."
 const bad = "Здравствуйте, меня зовут Анна. Хочу забронировать столик."
-const good = "Клиент просит забронировать столик на имя Анна."
+const good = "Здравствуйте! Клиент просит забронировать столик на имя Анна."
 
-func simulatedTurns(w http.ResponseWriter, r *http.Request, failedRetry bool) error {
+func simulatedTurns(w http.ResponseWriter, r *http.Request, failedRetry bool, repair string) error {
 	var up websocket.Upgrader
 	c, e := up.Upgrade(w, r, nil)
 	if e != nil {
@@ -83,6 +89,8 @@ func simulatedTurns(w http.ResponseWriter, r *http.Request, failedRetry bool) er
 		for {
 			var m struct {
 				Type    string
+				ItemID  string `json:"item_id"`
+				EventID string `json:"event_id"`
 				Session struct{ Instructions string }
 			}
 			if err := c.ReadJSON(&m); err != nil {
@@ -93,6 +101,19 @@ func simulatedTurns(w http.ResponseWriter, r *http.Request, failedRetry bool) er
 			}
 			if m.Type != kind || !strings.Contains(m.Session.Instructions, required) {
 				return fmt.Errorf("unexpected event: %s", m.Type)
+			}
+			if kind == "conversation.item.delete" {
+				if m.ItemID != "blocked-assistant" || m.EventID == "" {
+					return fmt.Errorf("unsafe delete target")
+				}
+				switch repair {
+				case "confirmed":
+					c.WriteJSON(map[string]string{"type": "conversation.item.deleted", "item_id": m.ItemID})
+				case "rejected":
+					c.WriteJSON(map[string]any{"type": "error", "error": map[string]string{"event_id": m.EventID}})
+				case "timeout":
+					c.WriteJSON(map[string]string{"type": "conversation.item.deleted", "item_id": "other"})
+				}
 			}
 			if required == "Бронь на имя Анна" && strings.Contains(m.Session.Instructions, "Сформулируй реплику заново") {
 				return fmt.Errorf("correction not cleared")
@@ -120,6 +141,9 @@ func simulatedTurns(w http.ResponseWriter, r *http.Request, failedRetry bool) er
 		c.WriteJSON(map[string]string{"type": "response.output_audio.delta", "delta": pcm})
 		c.WriteJSON(map[string]string{"type": "response.output_audio_transcript.done", "transcript": text})
 		c.WriteJSON(map[string]string{"type": "response.output_audio.delta", "delta": pcm})
+		if text == bad && repair != "no-id" {
+			c.WriteJSON(map[string]any{"type": "response.output_item.done", "item": map[string]string{"type": "message", "role": "assistant", "id": "blocked-assistant"}})
+		}
 		send("response.done")
 	}
 	send("session.created")
@@ -136,6 +160,11 @@ func simulatedTurns(w http.ResponseWriter, r *http.Request, failedRetry bool) er
 	}
 	send("session.updated")
 	speak(bad, 5)
+	if repair != "no-id" {
+		if e = read("conversation.item.delete", ""); e != nil {
+			return e
+		}
+	}
 	if e = read("session.update", "Сформулируй реплику заново"); e != nil {
 		return e
 	}
@@ -165,10 +194,11 @@ func simulatedTurns(w http.ResponseWriter, r *http.Request, failedRetry bool) er
 }
 
 func TestHeldAudioRetryAndTranscript(t *testing.T) {
-	for _, fail := range []bool{false, true} {
-		t.Run(fmt.Sprintf("secondFailure=%v", fail), func(t *testing.T) {
+	for _, repair := range []string{"confirmed", "rejected", "timeout", "no-id"} {
+		fail := repair == "no-id"
+		t.Run(repair, func(t *testing.T) {
 			done := make(chan error, 1)
-			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { done <- simulatedTurns(w, r, fail) }))
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { done <- simulatedTurns(w, r, fail, repair) }))
 			defer peer.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
@@ -200,14 +230,36 @@ func TestHeldAudioRetryAndTranscript(t *testing.T) {
 			if len(transcript) < 2 || !strings.Contains(transcript[1], bad) || !strings.Contains(transcript[1], "заблокирована") {
 				t.Fatal(transcript)
 			}
-			if bytes.Contains(heard, []byte{5, 5}) || bytes.Contains(heard, []byte{7, 7}) || !bytes.Contains(heard, []byte{1, 1}) {
-				t.Fatal("unsafe or missing audio")
+			// Compare every sample with the allowed turns processed separately,
+			// including the filter startup. Even a tail of a rejected turn fails.
+			allowed := []byte{1}
+			if !fail {
+				allowed = append(allowed, 2, 3)
+			}
+			var want []byte
+			for _, mark := range allowed {
+				filter := audio.NewStreamingResampler(yandex.OutputRate, 8000)
+				pcm, e := filter.Resample(bytes.Repeat([]byte{mark, mark}, 3*882))
+				if e != nil {
+					t.Fatal(e)
+				}
+				want = append(want, pcm...)
+			}
+			if !bytes.Equal(heard, want) {
+				t.Fatalf("unsafe or missing audio: heard %d, want %d bytes", len(heard), len(want))
+			}
+			wantFallback := 0
+			if repair == "timeout" || repair == "rejected" {
+				wantFallback = 1
+			}
+			if c.stats.DeleteFallbacks != wantFallback || c.stats.IdentityBlocks != c.stats.SpeechBlocked {
+				t.Fatalf("incorrect diagnostics %#v", c.stats)
 			}
 			if fail {
 				if err == nil || err.Error() != "role_guard" || len(transcript) != 3 || c.stats.SpeechBlocked != 2 {
 					t.Fatal(reason, err, transcript)
 				}
-			} else if err != nil || reason != "farewell" || len(transcript) != 4 || transcript[2] != good || !bytes.Contains(heard, []byte{2, 2}) || c.stats.SpeechBlocked != 1 {
+			} else if err != nil || reason != "farewell" || len(transcript) != 4 || transcript[2] != good || c.stats.RepeatedGreetings != 2 || c.stats.SpeechBlocked != 1 {
 				t.Fatal(reason, err, transcript)
 			}
 			report := c.stats.report(time.Now(), reason, err)
@@ -217,5 +269,103 @@ func TestHeldAudioRetryAndTranscript(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestOnlyUnheardAssistantItemCanBeRemoved(t *testing.T) {
+	for _, test := range []struct {
+		kind, role string
+		played     bool
+		want       string
+	}{
+		{"message", "assistant", false, "item"},
+		{"message", "assistant", true, ""},
+		{"message", "system", false, ""},
+		{"message", "user", false, ""},
+		{"function_call", "assistant", false, ""},
+	} {
+		var a turn
+		a.speech.blocked = true
+		a.speech.authorized = test.played
+		var ev yandex.Event
+		ev.Response.Output = []yandex.Item{{ID: "item", Type: test.kind, Role: test.role}}
+		a.finish(ev)
+		if a.unplayedID() != test.want {
+			t.Fatal(test)
+		}
+		a.rememberOutput(yandex.Item{ID: "second", Type: "message", Role: "assistant"})
+		if a.unplayedID() != "" {
+			t.Fatal("ambiguous response cannot be deleted")
+		}
+	}
+}
+
+func TestRepeatedCourtesyDoesNotConsumeRetry(t *testing.T) {
+	d := dialogue{announced: true, customer: "Анна"}
+	var stats summary
+	var heard []byte
+	play := func(b []byte) error { heard = append(heard, b...); return nil }
+	for _, phrase := range []string{"Добрый день! Клиент просит забронировать стол.", "Здравствуйте! На двоих, пожалуйста."} {
+		var gate speechGate
+		gate.audio([]byte{1, 2}, play)
+		gate.check(phrase, &d, &stats, play)
+		gate.audio([]byte{3, 4}, play)
+		if gate.record(phrase) != phrase || gate.blocked || d.retried {
+			t.Fatal("courtesy triggered role guard")
+		}
+	}
+	if !bytes.Equal(heard, []byte{1, 2, 3, 4, 1, 2, 3, 4}) {
+		t.Fatal("audio cut or omitted")
+	}
+}
+
+func TestTerminalBeforeAndAfterAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		answered           bool
+		reason             string
+		err                error
+		kind, want, source string
+	}{
+		{false, "", fmt.Errorf("realtime_setup"), events.CallError, "", "realtime_setup"},
+		{false, "no_answer", nil, events.CallEnded, "no_answer", ""},
+		{false, "timeout", nil, events.CallEnded, "timeout", ""},
+		{true, "", fmt.Errorf("role_guard"), events.CallEnded, "role_guard", "role_guard"},
+		{true, "", fmt.Errorf("voice_stream"), events.CallEnded, "voice_error", "voice_stream"},
+		{true, "timeout", nil, events.CallEnded, "conversation_timeout", "timeout"},
+		{true, "abonent_hangup", nil, events.CallEnded, "abonent_hangup", ""},
+	} {
+		e := terminalEvent("test", tc.answered, tc.reason, tc.err)
+		var p struct{ Reason, Source string }
+		if e.Type != tc.kind || json.Unmarshal(e.Payload, &p) != nil || p.Reason != tc.want || p.Source != tc.source {
+			t.Fatalf("%+v => %s %s", tc, e.Type, e.Payload)
+		}
+	}
+}
+
+func TestAmbiguousDateAndInterruptedReplyNeverHeard(t *testing.T) {
+	d := dialogue{task: "Забронируй на 15.12.2026 19:00", announced: true}
+	var stats summary
+	var heard []byte
+	play := func(b []byte) error { heard = append(heard, b...); return nil }
+	var g speechGate
+	g.audio([]byte{1, 2}, play)
+	g.check("На 15.12, в семь вечера.", &d, &stats, play)
+	g.audio([]byte{3, 4}, play)
+	if !g.dateBlocked || !g.blocked || len(heard) != 0 || !strings.HasPrefix(g.record(""), "[Реплика заблокирована проверкой даты]") {
+		t.Fatal("a short date can reach the line as a decimal")
+	}
+	var retry speechGate
+	retry.audio([]byte{1, 2}, play)
+	retry.check("На 15 декабря, в семь вечера.", &d, &stats, play)
+	if !bytes.Equal(heard, []byte{1, 2}) || retry.blocked {
+		t.Fatal("valid spoken date blocked")
+	}
+	early := speechGate{interrupted: true}
+	if early.record("текст, который не звучал") != "" {
+		t.Fatal("unheard generation became part of the call")
+	}
+	retry.interrupted = true
+	if !strings.HasPrefix(retry.record("На 15 декабря"), "[Реплика прервана]") {
+		t.Fatal("interruption not marked")
 	}
 }

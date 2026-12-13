@@ -1,0 +1,71 @@
+# Optional short-lived TC-01 fixture. Reuses the exact images delivered by
+# GitHub Actions. No carrier credentials, host networking, ingress or Service.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: concierge-test-pbx
+  namespace: concierge
+  labels: {app: concierge-test-pbx}
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 2400
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  securityContext:
+    runAsNonRoot: true
+    fsGroup: 10001
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: asterisk
+      image: concierge/asterisk:RELEASE_SHA
+      imagePullPolicy: Never
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: ["ALL"]}
+      env:
+        - {name: SIP_ENABLED, value: "false"}
+        - name: AMI_PASSWORD
+          valueFrom: {secretKeyRef: {name: test-pbx-key, key: AMI_PASSWORD}}
+      volumeMounts:
+        - {name: prompts, mountPath: /opt/concierge/prompts, readOnly: true}
+      resources:
+        requests: {memory: 128Mi, cpu: 100m}
+        limits: {memory: 420Mi, cpu: "1"}
+    - name: voice
+      image: concierge/voice-agent:RELEASE_SHA
+      imagePullPolicy: Never
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: ["ALL"]}
+      env:
+        - {name: SIP_ENABLED, value: "false"}
+        - {name: CALL_ALLOWED_NUMBERS, value: "70000000000"}
+        - {name: CALL_MAX_SECONDS, value: "90"}
+        - {name: CALL_MAX_CONCURRENT, value: "1"}
+        - {name: CALL_TOTAL_LIMIT, value: "20"}
+        - {name: CALL_DAILY_LIMIT, value: "20"}
+        - {name: REALTIME_TOTAL_SECONDS, value: "1800"}
+        - {name: SEARCH_TOTAL_LIMIT, value: "0"}
+        - {name: PARSE_TOTAL_LIMIT, value: "0"}
+        - name: API_KEY
+          valueFrom: {secretKeyRef: {name: voice-config, key: API_KEY}}
+        - name: FOLDER
+          valueFrom: {secretKeyRef: {name: voice-config, key: FOLDER}}
+        - name: CALLER_AUTH_TOKEN
+          valueFrom: {secretKeyRef: {name: test-pbx-key, key: CALLER_AUTH_TOKEN}}
+        - name: AMI_PASSWORD
+          valueFrom: {secretKeyRef: {name: test-pbx-key, key: AMI_PASSWORD}}
+      readinessProbe:
+        httpGet: {path: /ready, port: 8080}
+        periodSeconds: 3
+      volumeMounts:
+        - {name: state, mountPath: /var/lib/concierge}
+      resources:
+        requests: {memory: 128Mi, cpu: 100m}
+        limits: {memory: 384Mi, cpu: "1"}
+  volumes:
+    - name: state
+      emptyDir: {medium: Memory, sizeLimit: 4Mi}
+    - name: prompts
+      hostPath: {path: /opt/concierge/matrix-prompts, type: Directory}

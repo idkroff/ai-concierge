@@ -74,3 +74,85 @@ func TestTC37ProfileSearch(t *testing.T) {
 		t.Fatal("offline search exceeded threshold")
 	}
 }
+
+func TestFR06ExplicitVenueMustBeKnownAndEqual(t *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, Moscow)
+	booking := func(id, venue string, hours int) entity.Booking {
+		return entity.Booking{ID: id, Status: "confirmed", BookingDraft: entity.BookingDraft{Restaurant: "Сосны", VenueType: venue, StartsAt: now.Add(time.Duration(hours) * time.Hour)}}
+	}
+	for _, venue := range []struct{ kind, word string }{{"restaurant", "в ресторане"}, {"cafe", "в кафе"}, {"bar", "в баре"}} {
+		t.Run(venue.kind, func(t *testing.T) {
+			unknown := []entity.Booking{booking("legacy", "", 2), booking("unknown", "unknown", 3), booking("past-unknown", "unknown", -1)}
+			for _, f := range []SearchFeatures{{VenueType: venue.kind}, {RestaurantName: venue.word}, {RestaurantName: "Соснах", VenueType: venue.kind}} {
+				result := (Matcher{}).Match(f, unknown, now)
+				if result.Kind != None || len(result.Bookings) != 0 {
+					t.Errorf("%+v admitted untyped bookings: %+v", f, result)
+				}
+			}
+			f := SearchFeatures{VenueType: venue.kind, RestaurantName: "Сосны"}
+			rows := append(unknown, booking("past", venue.kind, -2))
+			check := func(want MatchKind, ids ...string) {
+				t.Helper()
+				got := (Matcher{}).Match(f, rows, now)
+				if got.Kind != want || len(got.Bookings) != len(ids) {
+					t.Fatalf("expected %s %v, got %+v", want, ids, got)
+				}
+				for i, id := range ids {
+					if got.Bookings[i].ID != id {
+						t.Fatalf("expected IDs %v, got %+v", ids, got)
+					}
+				}
+			}
+			check(Past, "past")
+			rows = append(rows, booking("later", venue.kind, 6))
+			check(One, "later")
+			rows = append(rows, booking("first", venue.kind, 5))
+			check(Several, "first", "later")
+			f.Time = "18:00"
+			check(One, "later")
+			f.Time = "14:00"
+			check(None)
+			f.VenueType = ""
+			check(One, "legacy")
+			f = SearchFeatures{RestaurantName: "Соснах"}
+			check(Several, "legacy", "unknown", "first", "later")
+			f.Time = "11:00"
+			check(Past, "past-unknown")
+		})
+	}
+}
+
+func TestFR06RestaurantMoveIgnoresUntypedCandidate(t *testing.T) {
+	for _, number := range []string{"70000000000", "70000000001"} {
+		b, m, caller, user := fixture()
+		var d Dialog
+		b.Model = forbiddenModel{m, t}
+		send(t, b, &d, user, "Забронируй столик в ресторане Сосны на завтра в 19:00 на двоих, телефон "+number)
+		original := d.Task.Booking
+		if original.VenueType != "restaurant" || original.Restaurant != "Сосны" || original.Phone != number {
+			t.Fatalf("incomplete simple booking: %+v", original)
+		}
+		complete(t, b, &d, user, "farewell")
+		stored, err := b.Store.Bookings.Get(t.Context(), user.UserID, original.ID)
+		if err != nil || stored.VenueType != "restaurant" {
+			t.Fatal("venue type lost when saving", err)
+		}
+		untyped := *stored
+		untyped.ID = id()
+		untyped.VenueType = "unknown"
+		if err := b.Store.Bookings.Create(t.Context(), &untyped, &entity.BookingChange{ID: id(), UserID: user.UserID, BookingID: untyped.ID}); err != nil {
+			t.Fatal(err)
+		}
+		b.Model = m
+		m.intent = Intent{Type: entity.Reschedule, VenueType: "restaurant", ShiftMinutes: 60}
+		send(t, b, &d, user, "Перенеси встречу в ресторане на час позже")
+		if d.Task.Booking.ID != original.ID || d.Task.Booking.StartsAt.Sub(original.StartsAt) != time.Hour || caller.calls != 1 {
+			t.Fatal("incorrect match, time shift or unconfirmed call")
+		}
+		m.intent.VenueType = ""
+		r := b.HandleMessage(t.Context(), &d, user, input("Перенеси встречу на час позже"))
+		if r.Text != "Какую бронь?" || len(r.Rows) != 2 || caller.calls != 1 {
+			t.Fatal("untyped request must preserve the choice")
+		}
+	}
+}

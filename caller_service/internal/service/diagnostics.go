@@ -12,21 +12,26 @@ import (
 // Only allow-listed labels and aggregate counters leave the call. Unknown
 // server event names and raw errors can contain identifiers or user data.
 type summary struct {
-	SpeechBlocked    int            `json:"speech_blocked"`
-	MaxAudioHoldMS   int64          `json:"max_audio_hold_ms"`
-	Kind             string         `json:"kind"`
-	Result           string         `json:"result"`
-	DurationMS       int64          `json:"duration_ms"`
-	InputTurns       int            `json:"input_turns"`
-	OutputTurns      int            `json:"output_turns"`
-	SilenceFrames    int            `json:"padded_frames"`
-	FromPBX          audio.Levels   `json:"from_asterisk_8k"`
-	ToAI             audio.Levels   `json:"to_realtime_24k"`
-	FromAI           audio.Levels   `json:"from_realtime_44k1"`
-	ToPBX            audio.Levels   `json:"to_asterisk_8k"`
-	Events           map[string]int `json:"events"`
-	uplink, downlink audio.Meter
-	session          *asterisk.Session
+	Answered          bool           `json:"answered"`
+	RepeatedGreetings int            `json:"repeated_greetings"`
+	IdentityBlocks    int            `json:"identity_blocks"`
+	DateBlocks        int            `json:"date_blocks"`
+	DeleteFallbacks   int            `json:"history_repair_fallbacks"`
+	SpeechBlocked     int            `json:"speech_blocked"`
+	MaxAudioHoldMS    int64          `json:"max_audio_hold_ms"`
+	Kind              string         `json:"kind"`
+	Result            string         `json:"result"`
+	DurationMS        int64          `json:"duration_ms"`
+	InputTurns        int            `json:"input_turns"`
+	OutputTurns       int            `json:"output_turns"`
+	SilenceFrames     int            `json:"padded_frames"`
+	FromPBX           audio.Levels   `json:"from_asterisk_8k"`
+	ToAI              audio.Levels   `json:"to_realtime_24k"`
+	FromAI            audio.Levels   `json:"from_realtime_44k1"`
+	ToPBX             audio.Levels   `json:"to_asterisk_8k"`
+	Events            map[string]int `json:"events"`
+	uplink, downlink  audio.Meter
+	session           *asterisk.Session
 }
 
 func (m *summary) event(kind string) {
@@ -36,7 +41,7 @@ func (m *summary) event(kind string) {
 		"conversation.item.input_audio_transcription.failed", "response.output_text.delta", "response.output_text.done",
 		"response.output_audio.delta", "response.output_audio.done", "response.output_audio_transcript.delta",
 		"response.output_audio_transcript.done", "response.function_call_arguments.done", "response.output_item.done",
-		"response.created", "response.done", "session.updated", "error":
+		"conversation.item.deleted", "response.created", "response.done", "session.updated", "error":
 	default:
 		kind = "other"
 	}
@@ -53,7 +58,7 @@ func (m *summary) report(start time.Time, reason string, err error) []byte {
 		}
 	} else {
 		switch err.Error() {
-		case "realtime_setup", "asterisk", "realtime", "greeting", "voice_stream", "invalid_question", "input_overrun", "role_guard", "instructions_update":
+		case "realtime_setup", "asterisk", "realtime", "greeting", "voice_stream", "invalid_question", "input_overrun", "role_guard", "speech_format", "instructions_update":
 			m.Result = err.Error()
 		}
 	}

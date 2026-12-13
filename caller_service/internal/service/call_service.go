@@ -49,11 +49,35 @@ func (s *CallService) HandleCall(parent context.Context, call Call) {
 		reason, err = "cancelled", nil
 	}
 	call.stats.log(start, reason, err)
-	if err != nil {
-		call.Emitter.Emit(events.NewCallError(call.ID, "Голосовой сервис недоступен", err.Error()))
-		return
+	call.Emitter.Emit(terminalEvent(call.ID, call.stats.Answered, reason, err))
+}
+
+// Once the callee has answered, technical failures must not be reported
+// as failures to reach the restaurant. Keep the error source machine-readable.
+func terminalEvent(id string, answered bool, reason string, err error) events.Event {
+	if !answered && err != nil {
+		return events.NewCallError(id, "Голосовой сервис недоступен", err.Error())
 	}
-	call.Emitter.Emit(events.NewCallEnded(call.ID, reason))
+	if !answered || err == nil && reason != "timeout" {
+		return events.NewCallEnded(id, reason)
+	}
+	source := "timeout"
+	reason = "conversation_timeout"
+	if err != nil {
+		reason = "voice_error"
+		switch err.Error() {
+		case "role_guard":
+			reason = "role_guard"
+			source = reason
+		case "greeting", "voice_stream", "instructions_update", "invalid_question", "input_overrun", "speech_format":
+			source = err.Error()
+		default:
+			source = "internal"
+		}
+	}
+	ev := events.NewCallEnded(id, reason)
+	ev.Payload, _ = json.Marshal(map[string]string{"reason": reason, "source": source})
+	return ev
 }
 
 func (s *CallService) run(ctx context.Context, c Call) (string, error) {
@@ -84,7 +108,14 @@ waiting:
 		case <-ctx.Done():
 			return "cancelled", nil
 		case <-session.Done:
-			return "no_answer", nil
+			select {
+			case <-session.Ready:
+				c.stats.Answered = true
+				emit(events.NewAsteriskAudiosocketReady(c.ID))
+				return "abonent_hangup", nil
+			default:
+				return "no_answer", nil
+			}
 		case <-ringing.C:
 			return "audiosocket_timeout", nil
 		case event, ok := <-ai.Events:
@@ -98,6 +129,7 @@ waiting:
 			break waiting
 		}
 	}
+	c.stats.Answered = true
 	emit(events.NewAsteriskAudiosocketReady(c.ID))
 	if ai.Respond() != nil {
 		return "", errors.New("greeting")
@@ -148,6 +180,12 @@ func converse(ctx context.Context, c Call, s *asterisk.Session, ai *yandex.Clien
 			}
 			emit(events.NewClarificationTimeout(c.ID, pending))
 			pending, toolID, timeout, repeat = "", "", nil, nil
+		case <-dialog.deleteTimeout:
+			// Missing acknowledgement: never wait indefinitely or request twice.
+			c.stats.DeleteFallbacks++
+			if !dialog.regenerate(ai) {
+				return "", errors.New("role_guard")
+			}
 		case <-repeat:
 			if play(filler) != nil {
 				return "", interrupted
@@ -180,6 +218,24 @@ func converse(ctx context.Context, c Call, s *asterisk.Session, ai *yandex.Clien
 			if ok {
 				c.stats.event(ev.Type)
 			}
+			if dialog.deleting != "" {
+				switch {
+				case ev.Type == "conversation.item.deleted" && ev.ItemID == dialog.deleting, ev.DeleteRejected():
+					if ev.DeleteRejected() {
+						c.stats.DeleteFallbacks++
+					}
+					if !dialog.regenerate(ai) {
+						return "", errors.New("role_guard")
+					}
+					continue
+				case ev.Type == "input_audio_buffer.speech_started" || ev.Type == "response.created":
+					// A new turn supersedes the pending repair. Never talk over it.
+					dialog.clearDelete()
+				}
+			}
+			if ev.DeleteRejected() {
+				continue
+			} // late reply after fallback
 			if !ok || ev.Type == "error" {
 				return "", interrupted
 			}
@@ -236,10 +292,14 @@ func converse(ctx context.Context, c Call, s *asterisk.Session, ai *yandex.Clien
 				}
 				t.tool = yandex.Item{CallID: ev.CallID, Name: ev.Name, Arguments: args}
 			case "response.output_item.done":
+				t.rememberOutput(ev.Item)
 				if ev.Item.Type == "function_call" {
 					t.tool = ev.Item
 				}
 			case "response.done":
+				// Only deltas of the same turn share a filter history. Samples held
+				// for a blocked or interrupted turn must never enter the next one.
+				out = audio.NewStreamingResampler(yandex.OutputRate, 8000)
 				if ev.Response.Status == "failed" {
 					return "", interrupted
 				}
@@ -254,6 +314,9 @@ func converse(ctx context.Context, c Call, s *asterisk.Session, ai *yandex.Clien
 				if len(t.speech.held) > 0 && spoken == "" {
 					t.speech.blocked = true
 				}
+				if dialog.announced && salutation.MatchString(normalized(spoken)) {
+					c.stats.RepeatedGreetings++
+				}
 				if record := t.speech.record(spoken); record != "" {
 					emit(events.NewYandexTextDelta(c.ID, record))
 					c.stats.OutputTurns++
@@ -261,7 +324,15 @@ func converse(ctx context.Context, c Call, s *asterisk.Session, ai *yandex.Clien
 				emit(events.NewYandexResponseDone(c.ID))
 				if t.speech.blocked {
 					c.stats.SpeechBlocked++
-					if !t.speech.interrupted && !dialog.correct(ai) {
+					if t.speech.dateBlocked {
+						c.stats.DateBlocks++
+					} else if t.speech.rejected != "" {
+						c.stats.IdentityBlocks++
+					}
+					if !t.speech.interrupted && !dialog.correct(ai, t.unplayedID()) {
+						if t.speech.dateBlocked {
+							return "", errors.New("speech_format")
+						}
 						return "", errors.New("role_guard")
 					}
 					t = turn{}

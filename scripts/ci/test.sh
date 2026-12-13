@@ -27,5 +27,6 @@ for module in caller_service tg_bot; do
     )
 done
 sh caller_service/config/test-entrypoint.sh
+python3 -B -m unittest discover -s caller_service/diagnostics/audio -v
 python3 -B -m unittest discover -s docs/metrics -v
 python3 -B -m unittest discover -s scripts/ci -v

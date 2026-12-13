@@ -10,6 +10,8 @@ import (
 // Playout is gated on finalized text. Incomplete tool wrappers are never
 // emitted to Telegram as the assistant's speech.
 type turn struct {
+	assistantID      string
+	ambiguous        bool
 	speech           speechGate
 	text, transcript string
 	tool             yandex.Item
@@ -55,6 +57,7 @@ func spokenText(raw string) string {
 func (t *turn) finish(event yandex.Event) string {
 	var fallbackText, fallbackTranscript string
 	for _, item := range event.Response.Output {
+		t.rememberOutput(item)
 		if item.Type == "function_call" {
 			t.tool = item
 			continue
@@ -70,4 +73,20 @@ func (t *turn) finish(event yandex.Event) string {
 		}
 	}
 	return ""
+}
+
+// Only a single, identified assistant message from this response is eligible.
+// Never infer its identity from ASR events, function calls or previous turns.
+func (t *turn) rememberOutput(item yandex.Item) {
+	if item.Type != "message" || item.Role != "assistant" || item.ID == "" || (t.assistantID != "" && t.assistantID != item.ID) {
+		t.ambiguous = true
+		return
+	}
+	t.assistantID = item.ID
+}
+func (t *turn) unplayedID() string {
+	if t.ambiguous || t.speech.authorized || !t.speech.blocked || t.speech.interrupted {
+		return ""
+	}
+	return t.assistantID
 }

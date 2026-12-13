@@ -34,15 +34,27 @@ func TestPilotBooking(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	cfg := &config.Config{MemoryEnabled: true, Shards: 1, Queue: 12, Debounce: 150 * time.Millisecond, Threshold: .9, YDBTimeout: 3 * time.Second}
-	model, err := llm.NewClient(llm.Config{APIKey: os.Getenv("YC_API_KEY"), FolderID: os.Getenv("YC_FOLDER_ID"), Timeout: 8 * time.Second})
+	model, err := llm.NewClient(llm.Config{APIKey: os.Getenv("YC_API_KEY"), FolderID: os.Getenv("YC_FOLDER_ID"), ModelURI: os.Getenv("LLM_MODEL_URI"), MemoryModelURI: os.Getenv("LLM_MEMORY_MODEL_URI"), Timeout: 8 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := ydb.New(ctx, os.Getenv("YDB_TEST_DSN"), "metadata")
+	var store *repo.Store
+	voice := "ws://127.0.0.1:8080"
+	if token := os.Getenv("PILOT_YDB_IAM_TOKEN"); token != "" {
+		if dest != matrixAlias || os.Getenv("PILOT_MATRIX_CONFIRM") != "isolated-pbx" {
+			t.Fatal("the isolated test driver supports loopback calls only")
+		}
+		voice = "ws://127.0.0.1:18080"
+		store, err = ydb.OpenPilotStore(ctx, os.Getenv("YDB_TEST_DSN"), token)
+	} else {
+		store, err = ydb.New(ctx, os.Getenv("YDB_TEST_DSN"), "metadata")
+	}
 	if err != nil {
 		t.Fatal("pilot database is unavailable")
 	}
 	defer store.Close(context.Background())
+	store.Eraser = matrixEraser{store.Eraser}
+	store.Events = &matrixAudit{}
 	// Synthetic IDs stay outside Telegram's 52-bit user range, within a JSON-safe integer.
 	uid := int64(1<<52) + time.Now().UnixMicro()
 	if _, err = store.Users.Get(ctx, uid); !errors.Is(err, repo.ErrUserNotFound) {
@@ -55,7 +67,7 @@ func TestPilotBooking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewHandler(ctx, cfg, store, caller.NewClient("ws://127.0.0.1:8080", os.Getenv("CALLER_AUTH_TOKEN")), model)
+	h := NewHandler(ctx, cfg, store, caller.NewClient(voice, os.Getenv("CALLER_AUTH_TOKEN")), model)
 	h.Register(b)
 	defer func() { cancel(); h.Wait() }()
 	c := &conversation{loadHarness: &loadHarness{h: h, tg: b, api: api}, t: t, uid: uid}

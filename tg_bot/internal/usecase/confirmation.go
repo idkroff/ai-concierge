@@ -25,6 +25,19 @@ func guestText(n uint32) string {
 	return fmt.Sprintf("%d %s", n, word)
 }
 
+// Speak the full phrase. Reading the nominative label on the Telegram
+// card after "на" can produce a wrong case for the number or the noun.
+func partySize(n uint32) string {
+	phrases := [...]string{"", "на одного человека", "на двоих", "на троих", "на четверых", "на пятерых", "на шестерых", "на семерых", "на восьмерых", "на девятерых", "на десятерых"}
+	if n > 0 && n < uint32(len(phrases)) {
+		return phrases[n]
+	}
+	if n%10 == 1 && n%100 != 11 {
+		return fmt.Sprintf("для группы из %d человека", n)
+	}
+	return fmt.Sprintf("для группы из %d человек", n)
+}
+
 func shortChange(a, b time.Time) string {
 	x, y := a.In(Moscow), b.In(Moscow)
 	if x.Format(time.DateOnly) == y.Format(time.DateOnly) {
@@ -119,7 +132,7 @@ func (t *Task) callContext() string {
 	case entity.Other:
 		request = b.Context
 	case entity.NewBooking, entity.Repeat:
-		request = fmt.Sprintf("Забронируй столик в %s на %s по Москве, %s.", b.Restaurant, stamp(b.StartsAt), guestText(b.Guests))
+		request = fmt.Sprintf("Забронируй столик %s. Заведение — «%s». Дата и время по Москве — %s.", partySize(b.Guests), b.Restaurant, stamp(b.StartsAt))
 	case entity.Reschedule, entity.Cancel:
 		request = fmt.Sprintf("У клиента есть бронь в %s на %s по Москве, %s на имя %s. ", b.Restaurant, stamp(t.Before.StartsAt), guestText(t.Before.Guests), b.UserName)
 		if t.Type == entity.Cancel {
@@ -130,6 +143,16 @@ func (t *Task) callContext() string {
 	}
 	if t.Type != entity.Other {
 		request += " Получи явное подтверждение от ресторана. При отказе узнай причину. Не меняй параметры без согласования."
+	}
+	if t.Type == entity.Reschedule {
+		oldTime, newTime := t.Before.StartsAt.In(Moscow), b.StartsAt.In(Moscow)
+		// Give the spoken request both endpoints without changing the
+		// machine-readable lead used to select the isolated PBX fixture.
+		if oldTime.Format(time.DateOnly) == newTime.Format(time.DateOnly) {
+			request += fmt.Sprintf(" В первой просьбе о переносе скажи «с %s на %s».", oldTime.Format("15:04"), newTime.Format("15:04"))
+		} else {
+			request += " В первой просьбе о переносе назови обе даты, исходное и новое время."
+		}
 	}
 	if len(b.Preferences) > 0 {
 		request += "\nПожелания клиента: " + strings.Join(b.Preferences, ", ")

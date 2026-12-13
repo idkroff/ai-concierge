@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -78,7 +79,21 @@ func mockAMI(l net.Listener, audioAddr string) error {
 		if _, e = io.ReadFull(media, frame[:]); e != nil || !bytes.Equal(frame[:3], []byte{16, 1, 64}) {
 			return fmt.Errorf("invalid PCM frame %v", e)
 		}
-		if bytes.Contains(frame[3:], bytes.Repeat([]byte{0x23, 0x45}, 120)) {
+		// 0x4523 at -1.5 dB is about 14892. Check sustained PCM, ignoring
+		// the initial low-pass transient and the arbitrary frame boundary.
+		steady := 0
+		for i := 3; i < len(frame); i += 2 {
+			v := int16(binary.LittleEndian.Uint16(frame[i:]))
+			if v >= 14890 && v <= 14894 {
+				steady++
+			} else {
+				steady = 0
+			}
+			if steady == 100 {
+				break
+			}
+		}
+		if steady == 100 {
 			break
 		}
 	}

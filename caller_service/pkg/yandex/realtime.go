@@ -33,6 +33,8 @@ const (
 )
 
 type Item struct {
+	ID        string                              `json:"id"`
+	Role      string                              `json:"role"`
 	Type      string                              `json:"type"`
 	CallID    string                              `json:"call_id"`
 	Name      string                              `json:"name"`
@@ -40,6 +42,9 @@ type Item struct {
 	Content   []struct{ Text, Transcript string } `json:"content"`
 }
 type Event struct {
+	Error struct {
+		EventID string `json:"event_id"`
+	} `json:"error"`
 	ItemID                                         string `json:"item_id"`
 	Type, Delta, Transcript, Text, Arguments, Name string
 	CallID                                         string `json:"call_id"`
@@ -112,7 +117,7 @@ func Connect(ctx context.Context, base, key, folder, instructions string, intera
 					case <-ctx.Done():
 						return
 					}
-					if next.Type == "error" {
+					if next.Type == "error" && !next.DeleteRejected() {
 						return
 					}
 				}
@@ -146,3 +151,15 @@ func (c *Client) Answer(id, answer string) error {
 	return c.Respond()
 }
 func (c *Client) Close() { c.conn.Close() }
+
+// At most one history repair is allowed per WebSocket session. A correlated
+// rejection is recoverable. Other API errors still terminate the session.
+const repairEvent = "remove-unplayed-response"
+
+func (e Event) DeleteRejected() bool {
+	return e.Type == "error" && e.Error.EventID == repairEvent
+}
+
+func (c *Client) DeleteUnplayedItem(id string) error {
+	return c.write(map[string]string{"type": "conversation.item.delete", "event_id": repairEvent, "item_id": id})
+}

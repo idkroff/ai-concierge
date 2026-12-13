@@ -6,20 +6,29 @@ import (
 	"errors"
 )
 
-// Track the exact fractional position across chunks. Delay interpolation
-// by one sample so a boundary never needs data from a future packet.
+// StreamingResampler tracks the fractional sample position across chunks.
+// The voice downlink uses the telephone low-pass filter. Other rates retain
+// the one-sample-delay linear interpolator.
 type StreamingResampler struct {
 	from, to, phase int
 	prev            int
 	started         bool
+	phone           *phoneFilter
 }
 
 func NewStreamingResampler(from, to int) *StreamingResampler {
-	return &StreamingResampler{from: from, to: to}
+	r := &StreamingResampler{from: from, to: to}
+	if from == 44100 && to == 8000 {
+		r.phone = new(phoneFilter)
+	}
+	return r
 }
 func (r *StreamingResampler) Resample(in []byte) ([]byte, error) {
 	if len(in)%2 != 0 || r.from <= 0 || r.to <= 0 {
 		return nil, errors.New("invalid PCM")
+	}
+	if r.phone != nil {
+		return r.phone.process(in), nil
 	}
 	out := make([]byte, 0, (len(in)/2*r.to/r.from+1)*2)
 	for len(in) > 0 {

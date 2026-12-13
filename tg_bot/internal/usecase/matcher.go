@@ -135,7 +135,9 @@ func (m Matcher) Match(f SearchFeatures, bookings []entity.Booking, now time.Tim
 	var active []entity.Booking
 	var past *entity.Booking
 	for _, b := range bookings {
-		if b.Status != "confirmed" || f.VenueType != "" && b.VenueType != "" && b.VenueType != "unknown" && f.VenueType != b.VenueType {
+		// FR-06: an omitted type is unconstrained, but a missing stored
+		// type cannot prove a match for an explicit user constraint.
+		if b.Status != "confirmed" || f.VenueType != "" && f.VenueType != b.VenueType {
 			continue
 		}
 		t := b.StartsAt.In(m.Loc)

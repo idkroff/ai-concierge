@@ -141,6 +141,62 @@ func TestTC01NewBookingOutcomes(t *testing.T) {
 	}
 }
 
+func TestSpokenPartySizeAndConfirmation(t *testing.T) {
+	for n, want := range map[uint32]string{
+		1: "на одного человека", 2: "на двоих", 3: "на троих", 4: "на четверых",
+		10: "на десятерых", 11: "для группы из 11 человек", 21: "для группы из 21 человека", 111: "для группы из 111 человек",
+	} {
+		task := Task{Type: entity.NewBooking}
+		task.Booking.Restaurant = "Сосны"
+		task.Booking.Guests = n
+		task.Booking.StartsAt = time.Date(2026, 12, 15, 19, 30, 0, 0, Moscow)
+		req := task.callContext()
+		if !strings.Contains(req, "столик "+want+".") || !strings.Contains(req, "Сосны") || !strings.Contains(req, "15.12.2026 19:30") {
+			t.Errorf("spoken request for %d guests: %q", n, req)
+		}
+	}
+	if guestText(2) != "2 гостя" {
+		t.Fatal("phone wording leaked into the user's confirmation")
+	}
+}
+
+func TestRescheduleSpeechKeepsBothTimes(t *testing.T) {
+	task := Task{Type: entity.Reschedule}
+	task.Before.StartsAt = time.Date(2026, 12, 15, 16, 0, 0, 0, time.UTC)
+	task.Booking.StartsAt = task.Before.StartsAt.Add(time.Hour)
+	if !strings.Contains(task.callContext(), "с 19:00 на 20:00") {
+		t.Fatal(task.callContext())
+	}
+	task.Booking.StartsAt = task.Before.StartsAt.Add(24 * time.Hour)
+	req := task.callContext()
+	if !strings.Contains(req, "обе даты") || strings.Contains(req, "с 19:00 на 19:00") {
+		t.Fatal(req)
+	}
+}
+
+func TestVoiceFailureDoesNotInventRestaurantOutcome(t *testing.T) {
+	for _, tc := range []struct{ reason, notice string }{
+		{"role_guard", "Защита остановила"},
+		{"voice_error", "сбой голосового сервиса"},
+		{"conversation_timeout", "Время разговора истекло"},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			b, m, _, user := fixture()
+			var d Dialog
+			send(t, b, &d, user, "Забронируй стол на завтра")
+			m.result = Outcome{StaffSpoke: true, Refused: true, Reason: "нет столиков"}
+			reply := complete(t, b, &d, user, tc.reason)
+			if !strings.Contains(reply.Text, "Ресторан отказал (нет столиков)") || !strings.Contains(reply.Text, tc.notice) {
+				t.Fatal(reply.Text)
+			}
+			result, _ := b.judge(t.Context(), &Task{}, CallUpdate{EndReason: tc.reason, Ended: true})
+			if result != "interrupted" {
+				t.Fatal("no restaurant decision", result)
+			}
+		})
+	}
+}
+
 func TestTC02TC04TC08TC09TC15History(t *testing.T) {
 	b, m, c, user := fixture()
 	ctx := t.Context()

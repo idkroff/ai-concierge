@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf16"
 
 	tele "gopkg.in/telebot.v3"
 
@@ -73,7 +74,7 @@ func (h *Handler) Register(b *tele.Bot) {
 	for _, cmd := range []string{"/start", "/help", "/name", "/interactive", "/droplimits", "/bookings", "/memory", "/forget", tele.OnContact, tele.OnText, tele.OnCallback} {
 		b.Handle(cmd, h.handle)
 	}
-	for _, key := range []string{"cf", "cx", "bs", "bk", "px", "ts", "pf", "pe", "pd", "pg", "fa", "fn", "ic", "rt", "stop"} {
+	for _, key := range []string{"cf", "cx", "bs", "bk", "bp", "px", "ts", "pf", "pe", "pd", "pg", "fa", "fn", "ic", "rt", "stop"} {
 		b.Handle(&tele.Btn{Unique: key}, h.handle)
 	}
 	if err := b.SetCommands(commands); err != nil {
@@ -321,20 +322,40 @@ func markup(r usecase.Reply) *tele.ReplyMarkup {
 	return kb
 }
 
+// Keep a margin below the Telegram text limit, including for non-BMP
+// characters. Prefer whole lines so an extended history stays readable.
+func splitTelegramText(text string, limit int) (string, string) {
+	units, cut := 0, 0
+	for i, r := range text {
+		units += utf16.RuneLen(r)
+		if units > limit {
+			if cut == 0 {
+				cut = i
+			}
+			return text[:cut], text[cut:]
+		}
+		if r == '\n' && units > limit/2 {
+			cut = i + 1
+		}
+	}
+	return text, ""
+}
+
 func sendReply(c tele.Context, r usecase.Reply, edit bool) error {
 	if r.Text == "" {
 		return nil
 	}
-	if edit && len([]rune(r.Text)) < 3900 && len(r.Rows) <= 90 {
+	chunk, rest := splitTelegramText(r.Text, 3900)
+	if edit && rest == "" && len(r.Rows) <= 90 {
 		return c.EditOrSend(r.Text, markup(r))
 	}
-	for len([]rune(r.Text)) > 3900 {
-		runes := []rune(r.Text)
-		if err := c.Send(string(runes[:3900])); err != nil {
+	for rest != "" {
+		if err := c.Send(chunk); err != nil {
 			return err
 		}
-		r.Text = string(runes[3900:])
+		chunk, rest = splitTelegramText(rest, 3900)
 	}
+	r.Text = chunk
 	for len(r.Rows) > 90 {
 		if err := c.Send(r.Text, markup(usecase.Reply{Rows: r.Rows[:90]})); err != nil {
 			return err
