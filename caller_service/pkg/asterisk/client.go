@@ -127,6 +127,10 @@ func (c *Client) attach(conn net.Conn) {
 // Pace linear PCM at 160 samples per frame, even when synthesis runs ahead
 // of playback. A nil buffer marks the final frame of the farewell.
 func (s *Session) play(conn net.Conn) {
+	// A SIP answer can precede usable inbound RTP at the far end. Prime the
+	// media path with paced silence and keep the first word in the queue.
+	// This is a lower bound from connection setup, not a per-turn pause.
+	firstSpeechAt := time.Now().Add(1250 * time.Millisecond)
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	var buf []byte
@@ -157,8 +161,10 @@ func (s *Session) play(conn net.Conn) {
 			// Send silence while waiting for the first synthesized frame.
 			var frame [323]byte
 			frame[0], frame[1], frame[2] = 0x10, 1, 64
-			n := copy(frame[3:], buf)
-			buf = buf[n:]
+			if !time.Now().Before(firstSpeechAt) {
+				n := copy(frame[3:], buf)
+				buf = buf[n:]
+			}
 			conn.SetWriteDeadline(time.Now().Add(time.Second))
 			if _, e := conn.Write(frame[:]); e != nil {
 				return

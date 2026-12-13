@@ -81,7 +81,7 @@ func Connect(ctx context.Context, base, key, folder, instructions string, intera
 	session := map[string]any{
 		"type": "realtime", "instructions": instructions, "output_modalities": []string{"audio"},
 		"audio": map[string]any{
-			"input":  map[string]any{"format": map[string]any{"type": "audio/pcm", "rate": InputRate}, "turn_detection": map[string]any{"type": "server_vad", "threshold": 0.5, "silence_duration_ms": 1500}},
+			"input":  map[string]any{"format": map[string]any{"type": "audio/pcm", "rate": InputRate}, "turn_detection": map[string]any{"type": "server_vad", "threshold": 0.5, "silence_duration_ms": 1000}},
 			"output": map[string]any{"format": map[string]any{"type": "audio/pcm", "rate": OutputRate}, "voice": "irina", "role": "neutral"},
 		},
 	}

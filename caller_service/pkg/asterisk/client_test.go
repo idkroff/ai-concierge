@@ -1,9 +1,41 @@
 package asterisk
 
 import (
+	"bytes"
 	"concierge/internal/budget"
+	"net"
 	"testing"
+	"time"
 )
+
+func TestRTPPrerollPreservesFirstFrame(t *testing.T) {
+	left, right := net.Pipe()
+	defer left.Close()
+	defer right.Close()
+	s := &Session{audio: make(chan []byte, 2), Done: make(chan struct{}), Drained: make(chan struct{})}
+	defer close(s.Done)
+	frame := bytes.Repeat([]byte{0x15, 0x21}, 160)
+	s.audio <- frame
+	s.audio <- nil
+	start := time.Now()
+	go s.play(left)
+	right.SetReadDeadline(start.Add(5 * time.Second))
+	silent := 0
+	for {
+		typ, pcm, err := packet(right)
+		if err != nil || typ != 0x10 || len(pcm) != 320 {
+			t.Fatal("invalid playout", err)
+		}
+		if bytes.Equal(pcm, make([]byte, 320)) {
+			silent++
+			continue
+		}
+		if silent == 0 || time.Since(start) < 1200*time.Millisecond || !bytes.Equal(pcm, frame) {
+			t.Fatal("first voiced frame clipped or delivered too early")
+		}
+		return
+	}
+}
 
 func TestProbeRouting(t *testing.T) {
 	for _, sip := range []string{"false", "true"} {
