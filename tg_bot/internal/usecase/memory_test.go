@@ -69,13 +69,32 @@ func TestTC24AppliedAndExcluded(t *testing.T) {
 				t.Fatal(r)
 			}
 		}
-		complete(t, b, &d, user, "farewell")
+		result := complete(t, b, &d, user, "farewell")
+		// The mock restaurant agreed but neither side spoke the wish.
+		if strings.Contains(result.Text, "Не все пожелания") == drop {
+			t.Fatal("missing or unexpected warning after agreement")
+		}
 		if strings.Contains(c.payload, p.Value) == drop {
 			t.Fatal(c.payload)
+		}
+		if !drop && (strings.Count(c.payload, p.Value) != 1 || strings.Index(c.payload, p.Value) > strings.Index(c.payload, "Получи явное подтверждение")) {
+			t.Fatal("the wish belongs in the initial request, exactly once")
 		}
 	}
 	if _, err := b.Store.Preferences.Get(t.Context(), 1, p.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMentionedWishesIgnoreUnheardText(t *testing.T) {
+	lines := []TranscriptEntry{
+		{Role: RoleAgent, Text: "Можно в тихом зале?"},
+		{Role: RoleCallee, Text: "Столик у окна есть."},
+		{Role: RoleSystem, Text: "детский стул"},
+		{Role: RoleAgent, Text: "[Реплика прервана] Нужен детский стул."},
+	}
+	if !wishesMentioned([]string{"тихий зал", "у окна"}, lines) || wishesMentioned([]string{"тихий зал", "детский стул"}, lines) {
+		t.Fatal("missed inflection or counted an interrupted turn")
 	}
 }
 

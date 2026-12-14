@@ -113,6 +113,22 @@ func (u CallUpdate) dialExplanation() string {
 	}
 }
 
+// A confirmed table does not imply the assistant voiced every request.
+// Check inflections locally, without another model call or a repeat dial.
+func wishesMentioned(wishes []string, lines []TranscriptEntry) bool {
+	for _, wish := range wishes {
+		key := " " + NormKey(wish) + " "
+		if !slices.ContainsFunc(lines, func(line TranscriptEntry) bool {
+			return (line.Role == RoleAgent || line.Role == RoleCallee) &&
+				!strings.HasPrefix(strings.TrimSpace(line.Text), "[") &&
+				strings.Contains(" "+NormKey(line.Text)+" ", key)
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
 func (u *BookingUsecase) OnCallEnded(ctx context.Context, call *LiveCall, upd CallUpdate) (reply Reply) {
 	var warning string
 	switch upd.EndReason {
@@ -171,6 +187,9 @@ func (u *BookingUsecase) OnCallEnded(ctx context.Context, call *LiveCall, upd Ca
 		case "agreed":
 			b.Status = "confirmed"
 			r = BookingCard(b, nil)
+			if !wishesMentioned(b.Preferences, upd.Transcript) {
+				r.Text += "\nНе все пожелания удалось найти в расшифровке. Если они важны, уточните их у ресторана."
+			}
 		case "refused":
 			b.Status = "rejected"
 			r = Text("Ресторан отказал (" + out.Reason + ")")

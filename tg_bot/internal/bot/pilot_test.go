@@ -123,6 +123,9 @@ func TestPilotBooking(t *testing.T) {
 		if !strings.Contains(result.text, expected) || strings.Contains(result.text, "Не удалось") {
 			t.Fatalf("expected %q, got %q", expected, result.text)
 		}
+		if expected == "подтверждена" && strings.Contains(result.text, "Не все пожелания") {
+			t.Fatal("the test line did not mention the confirmed quiet-hall request")
+		}
 		t.Log("verified", expected)
 	}
 	mode := os.Getenv("PILOT_TEST_MODE")

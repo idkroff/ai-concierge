@@ -132,7 +132,13 @@ func (t *Task) callContext() string {
 	case entity.Other:
 		request = b.Context
 	case entity.NewBooking, entity.Repeat:
-		request = fmt.Sprintf("Забронируй столик %s. Заведение — «%s». Дата и время по Москве — %s.", partySize(b.Guests), b.Restaurant, stamp(b.StartsAt))
+		request = "Забронируй столик " + partySize(b.Guests) + ". "
+		if len(b.Preferences) > 0 {
+			// Include only the wishes kept on the confirmed card. Put them
+			// in the request itself, before the instructions on how to close.
+			request += "В первой просьбе обязательно передай все пожелания клиента дословно: «" + strings.Join(b.Preferences, ", ") + "». "
+		}
+		request += fmt.Sprintf("Заведение — «%s». Дата и время по Москве — %s.", b.Restaurant, stamp(b.StartsAt))
 	case entity.Reschedule, entity.Cancel:
 		request = fmt.Sprintf("У клиента есть бронь в %s на %s по Москве, %s на имя %s. ", b.Restaurant, stamp(t.Before.StartsAt), guestText(t.Before.Guests), b.UserName)
 		if t.Type == entity.Cancel {
@@ -154,7 +160,7 @@ func (t *Task) callContext() string {
 			request += " В первой просьбе о переносе назови обе даты, исходное и новое время."
 		}
 	}
-	if len(b.Preferences) > 0 {
+	if len(b.Preferences) > 0 && t.Type == entity.Reschedule {
 		request += "\nПожелания клиента: " + strings.Join(b.Preferences, ", ")
 	}
 	if b.UserName != "" {
