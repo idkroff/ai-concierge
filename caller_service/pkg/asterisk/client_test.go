@@ -78,3 +78,33 @@ func TestOnlyBotTemplatesSelectFixture(t *testing.T) {
 		}
 	}
 }
+
+func TestOrdinaryAndReservedDestinations(t *testing.T) {
+	for _, sip := range []string{"false", "true"} {
+		for _, probe := range []string{"false", "true"} {
+			t.Setenv("SIP_ENABLED", sip)
+			t.Setenv("SIP_PROBE_ENABLED", probe)
+			for prefix := byte('0'); prefix <= '9'; prefix++ {
+				phone := "7" + string(prefix) + "123456789"
+				want := ""
+				if sip == "true" && (prefix == '3' || prefix == '4' || prefix == '8' || prefix == '9') {
+					want = "PJSIP/" + phone + "@zvonok"
+				}
+				if got := destination(phone); got != want {
+					t.Errorf("sip=%s probe=%s number=%s: %q, want %q", sip, probe, phone, got, want)
+				}
+				if scenarioHeader(phone, "Отмени эту бронь.") != "" {
+					t.Errorf("test prompt on external number %s", phone)
+				}
+			}
+			if got := destination(budget.TestNumber); got != "PJSIP/concierge-test/sip:probe@127.0.0.1:5070" {
+				t.Errorf("loopback escaped: %q", got)
+			}
+			for _, bad := range []string{"70000000002", "+74950000000", "74950000000@probe-out", "74950000000\r\nAction: Originate", "749500000000"} {
+				if got := destination(bad); got != "" {
+					t.Errorf("accepted %q as %q", bad, got)
+				}
+			}
+		}
+	}
+}

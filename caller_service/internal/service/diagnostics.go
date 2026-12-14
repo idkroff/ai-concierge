@@ -12,6 +12,7 @@ import (
 // Only allow-listed labels and aggregate counters leave the call. Unknown
 // server event names and raw errors can contain identifiers or user data.
 type summary struct {
+	asterisk.DialOutcome
 	Answered          bool           `json:"answered"`
 	RepeatedGreetings int            `json:"repeated_greetings"`
 	IdentityBlocks    int            `json:"identity_blocks"`

@@ -209,7 +209,11 @@ func (h *Handler) stream(bot *tele.Bot, chat *tele.Chat, msg *tele.Message, s *s
 		switch {
 		case upd.Ended:
 			s.clarification = ""
-			_, _ = bot.Edit(msg, status(upd)+"\nЗвонок завершён", &tele.ReplyMarkup{})
+			final := status(upd) + "\nЗвонок завершён"
+			if len(upd.Transcript) == 0 && (upd.EndReason == "no_answer" || upd.EndReason == "audiosocket_timeout" || upd.EndReason == "timeout") {
+				final = "📞 Звонок завершён без соединения"
+			}
+			_, _ = bot.Edit(msg, final, &tele.ReplyMarkup{})
 			ctx, cancel := context.WithTimeout(h.ctx, 15*time.Second)
 			r := h.booking.OnCallEnded(ctx, call, upd)
 			cancel()

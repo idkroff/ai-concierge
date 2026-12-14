@@ -28,6 +28,7 @@ type CallUpdate struct {
 	AbonentSpeaking bool
 	Ended           bool
 	EndReason       string
+	DialStatus      string
 	Error           string
 
 	ClarificationID       string
@@ -44,6 +45,7 @@ func watchEvents(events <-chan entity.CallEvent) <-chan CallUpdate {
 		var transcript []TranscriptEntry
 		var agentText string
 		abonentSpeaking := false
+		var dialStatus string
 
 		send := func(ended bool, endReason, errMsg string) {
 			snap := make([]TranscriptEntry, len(transcript))
@@ -54,6 +56,7 @@ func watchEvents(events <-chan entity.CallEvent) <-chan CallUpdate {
 				AbonentSpeaking: abonentSpeaking,
 				Ended:           ended,
 				EndReason:       endReason,
+				DialStatus:      dialStatus,
 				Error:           errMsg,
 			}
 		}
@@ -124,8 +127,17 @@ func watchEvents(events <-chan entity.CallEvent) <-chan CallUpdate {
 			case "call.ended":
 				var p struct {
 					Reason string `json:"reason"`
+					Status string `json:"dial_status"`
 				}
 				_ = json.Unmarshal(ev.Payload, &p)
+				if p.Reason == "no_answer" || p.Reason == "audiosocket_timeout" {
+					switch p.Status {
+					case "ringing", "busy", "rejected", "unavailable", "progress":
+						dialStatus = p.Status
+					default:
+						dialStatus = "unknown"
+					}
+				}
 				if agentText != "" {
 					transcript = append(transcript, TranscriptEntry{Role: RoleAgent, Text: agentText})
 				}

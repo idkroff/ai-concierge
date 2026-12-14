@@ -45,20 +45,38 @@ func (s *CallService) HandleCall(parent context.Context, call Call) {
 	switch ctx.Err() {
 	case context.DeadlineExceeded:
 		reason, err = "timeout", nil
+		if !call.stats.Answered && call.stats.session != nil {
+			reason = "no_answer"
+		}
 	case context.Canceled:
 		reason, err = "cancelled", nil
 	}
+	if call.stats.session != nil && !call.stats.Answered && (reason == "no_answer" || reason == "audiosocket_timeout") {
+		call.stats.DialOutcome = call.stats.session.DialOutcome()
+	}
 	call.stats.log(start, reason, err)
-	call.Emitter.Emit(terminalEvent(call.ID, call.stats.Answered, reason, err))
+	call.Emitter.Emit(call.stats.terminalEvent(call.ID, reason, err))
 }
 
 // Once the callee has answered, technical failures must not be reported
 // as failures to reach the restaurant. Keep the error source machine-readable.
-func terminalEvent(id string, answered bool, reason string, err error) events.Event {
-	if !answered && err != nil {
+func (m *summary) terminalEvent(id string, reason string, err error) events.Event {
+	if !m.Answered && err != nil {
 		return events.NewCallError(id, "Голосовой сервис недоступен", err.Error())
 	}
-	if !answered || err == nil && reason != "timeout" {
+	if !m.Answered && (reason == "no_answer" || reason == "audiosocket_timeout") {
+		outcome := m.DialOutcome
+		if outcome.DialStatus == "" {
+			outcome.DialStatus = "unknown"
+		}
+		ev := events.NewCallEnded(id, reason)
+		ev.Payload, _ = json.Marshal(struct {
+			Reason string `json:"reason"`
+			asterisk.DialOutcome
+		}{reason, outcome})
+		return ev
+	}
+	if !m.Answered || err == nil && reason != "timeout" {
 		return events.NewCallEnded(id, reason)
 	}
 	source := "timeout"
@@ -100,7 +118,7 @@ func (s *CallService) run(ctx context.Context, c Call) (string, error) {
 	c.stats.session = session
 	defer func() { s.PBX.Hangup(session); emit(events.NewAsteriskHangup(c.ID)) }()
 	emit(events.NewAsteriskOriginateSent(c.ID, c.Phone))
-	ringing := time.NewTimer(30 * time.Second)
+	ringing := time.NewTimer(time.Until(session.AudioDeadline))
 	defer ringing.Stop()
 waiting:
 	for {

@@ -92,3 +92,16 @@ func TestSpokenDatesForBookingAndChange(t *testing.T) {
 		t.Fatal("no booking timestamp in this conversation")
 	}
 }
+
+func TestChangeDoesNotRequestAnotherTable(t *testing.T) {
+	for _, action := range []string{"Перенеси именно эту бронь на 15.12.2026 20:00 по Москве.", "Отмени эту бронь."} {
+		task, ok := PrepareTask("У клиента есть бронь в Сосны на 15.12.2026 19:00 по Москве, 2 гостя на имя Анна. " + action + namePrefix + "Анна" + nameSuffix)
+		if !ok {
+			t.Fatal("bot request rejected")
+		}
+		prompt := ContinueInstructions(time.Now(), false, task)
+		if strings.Count(prompt, "Анна") != 1 || !strings.Contains(prompt, "Новую не оформляй") || strings.Contains(prompt, "Бронь на имя Анна") {
+			t.Fatal("change must not add another request for a booking")
+		}
+	}
+}

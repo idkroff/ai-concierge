@@ -133,3 +133,65 @@ func TestOneTestLineAtATime(t *testing.T) {
 	}
 	defer probe()
 }
+
+func TestWildcardPreservesPilotLedger(t *testing.T) {
+	t.Setenv("CALL_STATE_DIR", t.TempDir())
+	t.Setenv("SIP_ENABLED", "true")
+	t.Setenv("SIP_PROBE_ENABLED", "true")
+	t.Setenv("CALL_ALLOWED_NUMBERS", TestNumber+","+ProbeNumber)
+	t.Setenv("CALL_MAX_SECONDS", "60")
+	t.Setenv("CALL_TOTAL_LIMIT", "3")
+	t.Setenv("CALL_DAILY_LIMIT", "3")
+	t.Setenv("REALTIME_TOTAL_SECONDS", "180")
+	t.Setenv("PARSE_TOTAL_LIMIT", "1")
+	t.Setenv("SEARCH_TOTAL_LIMIT", "1")
+	open := func() *Guard {
+		t.Helper()
+		cfg, err := FromEnv()
+		if err != nil {
+			t.Fatal(err)
+		}
+		g, err := Open(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	g := open()
+	check := func(id, phone string, allowed bool) {
+		t.Helper()
+		release, err := g.Reserve(id, phone)
+		if err == nil {
+			release()
+		}
+		if allowed && err != nil || !allowed && !errors.Is(err, ErrDenied) {
+			t.Fatalf("id=%q phone=%q allowed=%v err=%v", id, phone, allowed, err)
+		}
+	}
+	const ordinary = "74950000000"
+	check("ordinary-1", ordinary, false)
+	check("loopback-1", TestNumber, true)
+	check("sip-probe-1", ProbeNumber, true)
+	if g.Parse() != nil || g.Search() != nil {
+		t.Fatal("initial charges failed")
+	}
+	if err := g.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("CALL_ALLOWED_NUMBERS", "*")
+	g = open()
+	defer g.Close()
+	check("", ordinary, false)
+	check("loopback-1", ordinary, false)
+	check("ordinary-1", "70000000002", false)
+	check("ordinary-1", ordinary, true)
+	check("ordinary-2", "79000000000", false)
+	if !errors.Is(g.Parse(), ErrDenied) || !errors.Is(g.Search(), ErrDenied) {
+		t.Fatal("parse/search limit reset on wildcard rollout")
+	}
+	state, err := g.load()
+	if err != nil || len(state.IDs) != 3 || state.Seconds != 180 || state.AllParses != 1 || state.Searches != 1 {
+		t.Fatalf("unexpected ledger: %v %v", state, err)
+	}
+}

@@ -94,6 +94,25 @@ func (u *BookingUsecase) judge(ctx context.Context, t *Task, upd CallUpdate) (st
 	return "interrupted", Outcome{}
 }
 
+// A progress indication alone does not establish that the handset rang.
+// Neither a network rejection nor an engaged line is a refusal by staff.
+func (u CallUpdate) dialExplanation() string {
+	switch u.DialStatus {
+	case "ringing":
+		return "вызов остался без ответа"
+	case "busy":
+		return "линия занята"
+	case "rejected":
+		return "вызов отклонён до соединения"
+	case "unavailable":
+		return "оператор не смог установить соединение"
+	case "progress":
+		return "оператор принял запрос, но не подтвердил, что вызов дошёл до абонента"
+	default:
+		return "соединение не установлено"
+	}
+}
+
 func (u *BookingUsecase) OnCallEnded(ctx context.Context, call *LiveCall, upd CallUpdate) (reply Reply) {
 	var warning string
 	switch upd.EndReason {
@@ -109,6 +128,10 @@ func (u *BookingUsecase) OnCallEnded(ctx context.Context, call *LiveCall, upd Ca
 	}
 	t := call.Task
 	outcome, out := u.judge(ctx, t, upd)
+	var dialReason string
+	if outcome == "no_answer" {
+		dialReason = upd.dialExplanation()
+	}
 	u.Log(t.UserID, t, "call_result", map[string]any{"call_id": call.ID, "end_reason": upd.EndReason, "agreed": outcome == "agreed", "refused": outcome == "refused", "status": outcome}, time.Now())
 	if outcome == "cancelled" {
 		if t.Type == entity.Cancel || t.Type == entity.Reschedule {
@@ -124,7 +147,7 @@ func (u *BookingUsecase) OnCallEnded(ctx context.Context, call *LiveCall, upd Ca
 			return Text("Итог звонка\n" + out.Summary)
 		}
 		if outcome == "no_answer" {
-			return Text("Не дозвонились")
+			return Text("Не дозвонились — " + dialReason + ".")
 		}
 		return Text("Звонок завершён. Проверьте результат по диалогу выше.")
 	}
@@ -136,6 +159,8 @@ func (u *BookingUsecase) OnCallEnded(ctx context.Context, call *LiveCall, upd Ca
 	change := entity.BookingChange{UserID: t.UserID, BookingID: b.ID, ID: id(), OldParams: t.Before, NewParams: b.BookingDraft, CallID: call.ID, Outcome: outcome, CreatedAt: now, StartedAt: t.StartedAt}
 	if outcome == "refused" {
 		change.OutcomeReason = out.Reason
+	} else if dialReason != "" {
+		change.OutcomeReason = dialReason
 	}
 	var err error
 	var r Reply
@@ -151,7 +176,7 @@ func (u *BookingUsecase) OnCallEnded(ctx context.Context, call *LiveCall, upd Ca
 			r = Text("Ресторан отказал (" + out.Reason + ")")
 		case "no_answer":
 			b.Status = "no_answer"
-			r = Text("Не дозвонились")
+			r = Text("Не дозвонились — " + dialReason + ".")
 		default:
 			b.Status = "no_answer"
 			r = Text("Разговор прервался")
@@ -168,7 +193,10 @@ func (u *BookingUsecase) OnCallEnded(ctx context.Context, call *LiveCall, upd Ca
 			}
 			err = u.Store.Bookings.Update(ctx, &b, &change)
 		} else {
-			reason := map[string]string{"refused": "ресторан отказал (" + out.Reason + ")", "no_answer": "ресторан не ответил", "interrupted": "разговор прервался"}[outcome]
+			reason := map[string]string{"refused": "ресторан отказал (" + out.Reason + ")", "no_answer": dialReason, "interrupted": "разговор прервался"}[outcome]
+			if upd.EndReason == "timeout" || upd.DialStatus == "ringing" && outcome == "no_answer" {
+				reason = "ресторан не ответил"
+			}
 			prefix := "Перенос не подтверждён: "
 			if t.Type == entity.Cancel {
 				prefix = "Отмена не подтверждена: "

@@ -27,6 +27,8 @@ type Client struct {
 	pending        sync.Map
 }
 type Session struct {
+	AudioDeadline        time.Time
+	outcome              DialOutcome
 	Received, Sent       audio.Meter
 	ID                   string
 	Input                chan []byte
@@ -274,37 +276,19 @@ func (c *Client) Dial(ctx context.Context, phone string, seconds int, task strin
 	s.stop = sync.OnceFunc(func() { close(s.Done) })
 	c.pending.Store(id, s)
 	conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-	if e = ctx.Err(); e == nil {
-		_, e = fmt.Fprintf(conn, "Action: Originate\r\nActionID: %s\r\nChannelId: %s\r\nChannel: %s\r\nContext: audiosocket\r\nExten: s\r\nPriority: 1\r\nTimeout: 25000\r\nAsync: yes\r\nVariable: SESSION_ID=%s\r\nVariable: LIMIT_SECONDS=%d\r\n%s\r\n", id, id, target, id, seconds, scenarioHeader(phone, task))
+	timeout, deadline := dialWindow(ctx, phone, seconds, time.Now())
+	s.AudioDeadline = deadline
+	if timeout <= 0 {
+		e = context.DeadlineExceeded
+	} else if e = ctx.Err(); e == nil {
+		_, e = fmt.Fprintf(conn, "Action: Originate\r\nActionID: %s\r\nChannelId: %s\r\nChannel: %s\r\nContext: audiosocket\r\nExten: s\r\nPriority: 1\r\nTimeout: %d\r\nAsync: yes\r\nVariable: SESSION_ID=%s\r\nVariable: LIMIT_SECONDS=%d\r\n%s\r\n", id, id, target, timeout, id, seconds, scenarioHeader(phone, task))
 	}
 	if e != nil {
 		c.pending.Delete(id)
 		conn.Close()
 		return nil, e
 	}
-	go func() {
-		defer s.stop()
-		for {
-			msg, e := message(r)
-			if e != nil {
-				return
-			}
-			if msg["actionid"] == id && (msg["response"] == "Failure" || msg["response"] == "Error") {
-				return
-			}
-			if msg["uniqueid"] != id {
-				continue
-			}
-			if msg["event"] == "Hangup" {
-				return
-			}
-			if ch := msg["channel"]; strings.HasPrefix(ch, "PJSIP/") && !strings.ContainsAny(ch, "\r\n") {
-				s.mu.Lock()
-				s.channel = ch
-				s.mu.Unlock()
-			}
-		}
-	}()
+	go s.readAMI(r)
 	go func() {
 		select {
 		case <-ctx.Done():

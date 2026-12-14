@@ -203,7 +203,7 @@ func (u *BookingUsecase) HandleMessage(ctx context.Context, d *Dialog, user enti
 		}
 		return u.slots(ctx, d, t)
 	case entity.NewBooking, entity.Other:
-		if u.Enabled && t.Type == entity.Other && !directCall.MatchString(in.Text) && !bookingWords.MatchString(in.Text) && t.Intent.RestaurantName == "" {
+		if number == "" && u.Enabled && t.Type == entity.Other && !directCall.MatchString(in.Text) && !bookingWords.MatchString(in.Text) && t.Intent.RestaurantName == "" {
 			return Text("Принял")
 		}
 		var parsed *entity.ParsedCall

@@ -93,13 +93,24 @@ func TestPilotBooking(t *testing.T) {
 		}
 		session := h.session(uid)
 		session.Lock()
-		safe := session.Task != nil && session.Task.Booking.Phone == dest && session.Task.UserID == uid
+		task := session.Task
+		safe := task != nil && task.Booking.Phone == dest && task.UserID == uid
 		session.Unlock()
 		if !safe {
 			t.Fatal("test destination mismatch")
 		}
 		_, start := api.last(uid)
 		c.press(t, uid, r.data["cf"])
+		// Give the optional test-line observer a signal only after the caller
+		// accepted this particular synthetic task on the exclusive probe route.
+		if dest == "70000000001" {
+			session.Lock()
+			accepted := session.call != nil && session.call.Task == task && session.call.ID != ""
+			session.Unlock()
+			if accepted {
+				t.Log("synthetic operator probe accepted")
+			}
+		}
 		loadUntil(t, 110*time.Second, func() bool { session.Lock(); defer session.Unlock(); return session.call == nil })
 		result, _ := api.last(uid)
 		api.mu.Lock()

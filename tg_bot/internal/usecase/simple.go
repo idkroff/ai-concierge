@@ -24,9 +24,11 @@ var (
 	clockSuffix         = regexp.MustCompile(`(?i) +(?:в|на) +([0-9]{1,2}:[0-9]{2})$`)
 	daySuffix           = regexp.MustCompile(`(?i) +(?:на +)?(сегодня|завтра|послезавтра|понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье|\d\d\.\d\d)$`)
 	simpleName          = regexp.MustCompile(`^(?:[\p{Lu}][\pL0-9-]{1,40}|«[\pL0-9 -]{1,60}»|"[\pL0-9 -]{1,60}")$`)
-	explicitNumber      = regexp.MustCompile(`\+?[78](?:[ ()\t.\-]*[0-9]){10}`)
-	numberLabel         = regexp.MustCompile(`(?i)(?:^|[ ,])(?:по номеру|номер телефона|номер|телефон|тел\.?)[ :]*$`)
-	digitsOnly          = regexp.MustCompile(`[^0-9]`)
+	// Pasted phone numbers can contain non-breaking spaces and typographic
+	// dashes. Count those numbers before deciding whether a lookup is needed.
+	explicitNumber = regexp.MustCompile(`\+?[78](?:[\p{Zs}()\t.\p{Pd}\x{2212}]*[0-9]){10}`)
+	numberLabel    = regexp.MustCompile(`(?i)(?:^|[\p{Zs},])(?:по номеру|номер телефона|номер|телефон|тел\.?)[\p{Zs}:]*$`)
+	digitsOnly     = regexp.MustCompile(`[^0-9]`)
 )
 
 func explicitDestination(text string) (string, string, bool) {

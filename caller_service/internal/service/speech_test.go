@@ -334,7 +334,7 @@ func TestTerminalBeforeAndAfterAnswer(t *testing.T) {
 		{true, "timeout", nil, events.CallEnded, "conversation_timeout", "timeout"},
 		{true, "abonent_hangup", nil, events.CallEnded, "abonent_hangup", ""},
 	} {
-		e := terminalEvent("test", tc.answered, tc.reason, tc.err)
+		e := (&summary{Answered: tc.answered}).terminalEvent("test", tc.reason, tc.err)
 		var p struct{ Reason, Source string }
 		if e.Type != tc.kind || json.Unmarshal(e.Payload, &p) != nil || p.Reason != tc.want || p.Source != tc.source {
 			t.Fatalf("%+v => %s %s", tc, e.Type, e.Payload)
