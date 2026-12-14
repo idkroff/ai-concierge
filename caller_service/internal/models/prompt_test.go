@@ -66,6 +66,9 @@ func TestContinueDoesNotReintroduceSpeaker(t *testing.T) {
 		if strings.Contains(prompt, "Здравствуйте") || strings.Contains(prompt, customerField) || !strings.Contains(prompt, "Бронь на имя Анна") || strings.Contains(prompt, "ask_principal") != tools {
 			t.Fatal(prompt)
 		}
+		if !strings.Contains(prompt, "Не здоровайся") || !strings.Contains(prompt, "Клиент просит") {
+			t.Fatal("the second turn must state the client's request without another greeting")
+		}
 	}
 	if CustomerName("В разговоре назвали Анну.") != "" {
 		t.Fatal("free text inferred as identity")
