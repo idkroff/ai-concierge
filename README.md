@@ -1,20 +1,40 @@
 # AI Concierge
 
-Telegram-бот, который по поручению пользователя звонит в организации (рестораны) и договаривается о брони.
+[Telegram-бот](https://t.me/ai_concierge_ai_bot) запоминает брони и пожелания. По фразе «Перенеси встречу в ресторане на час позже» он находит запись, показывает исходное и новое время и просит подтверждение. После звонка он меняет время только при явном согласии ресторана. При отказе или обрыве исходная бронь сохраняется. Бот показывает историю попыток.
 
-## Сервисы
+**Доступ к стенду по приглашению.** Для демонстрации предусмотрены две служебные линии. На одной отвечает Asterisk локально, на другой звонок проходит между двумя собственными линиями Плюсофона. В обоих случаях реплики условного ресторана подготовлены с помощью SpeechKit. Реальный столик при такой проверке не резервируется.
 
-- `tg_bot` — Telegram-бот на Go: интерфейс, сессии, лимиты звонков, пользователи в YDB. Сборка и деплой — [tg_bot/DEPLOY.md](tg_bot/DEPLOY.md).
-- `caller_service` — сервис звонков: Asterisk + Yandex Realtime API, поиск организаций, события звонка по WebSocket. Запуск — [caller_service/README.md](caller_service/README.md), архитектура событий — [caller_service/docs/EVENTS_ARCHITECTURE.md](caller_service/docs/EVENTS_ARCHITECTURE.md).
-- `infra` — Terraform (Yandex Cloud: Kubernetes, YDB, Container Registry) и скрипты сборки.
-- `asterisk_caller` — MVP-скрипт взаимодействия с SIP Trunk провайдера телефонии через клиент Asterisk.
-- `yandex_realtime` — MVP-скрипт взаимодействия с агентской системой Yandex Realtime API через вебсокеты.
+**Внешние звонки.** Бот принимает обычные российские номера. Для соединения с мобильным или городским телефоном требуется действующий исходящий номер оператора. На момент [последней проверки](docs/metrics/audio.md) внешний номер заблокирован у поставщика. Обе служебные линии проверяются отдельно.
 
-## Фича «Память» (проектный семинар, 4 курс)
+## Для демонстрации и сдачи
 
-Документация по фиче «память о пользователе и бронях» лежит в [docs/memory](docs/memory/README.md):
+- [Сценарий показа на пять минут](docs/demo/README.md) и [инструкция для пользователя](docs/user-guide.md).
+- [Презентация в PowerPoint с заметками докладчика](docs/demo/AI-Concierge.pptx) и [версия для просмотра в PDF](docs/demo/AI-Concierge.pdf).
+- [Отчёт по 38 проверкам и требованиям](docs/acceptance.md), [проверка звука](docs/metrics/audio.md), [сравнение семи моделей](docs/metrics/models.md), [испытания YDB и расчёта метрик](docs/metrics/results.md).
+- [Стоимость и альтернативы размещения](docs/infrastructure.md), [защита данных](docs/security.md), [эксплуатация](infra/pilot/README.md) и [поставки через GitHub Actions](docs/ci.md).
+- [Протокол исследования с участниками](docs/metrics/field-pilot.md) и [расчёт метрик](docs/metrics/README.md). Экономия времени в 30% остаётся целевой гипотезой до проведения парного исследования.
+- [Журнал решений и незавершённых проверок](docs/PROGRESS.md). [Исходные материалы](docs/memory/README.md), [карта требований семинара](docs/audit/archive.md), [анализ курсовой](docs/audit/coursework.md) и [аудит исходной реализации](docs/audit/runtime.md).
 
-- требования: one-pager, PRD, SRS, User Stories, RTM — [docs/memory/requirements](docs/memory/requirements/);
-- исследование подходов и технологий — [docs/memory/research.md](docs/memory/research.md);
-- технический дизайн — [docs/memory/design.md](docs/memory/design.md);
-- диаграммы (флоу, C4, ER) — [docs/memory/diagrams](docs/memory/diagrams/README.md).
+## Как устроен стенд
+
+| Компонент | Назначение |
+|---|---|
+| [tg_bot](tg_bot/DEPLOY.md) | Go, Telegram long polling, подтверждение, история, предпочтения, лимиты и результаты. Qwen3.6 35B обслуживает диалог, Alice AI LLM Flash извлекает пожелания в фоне. |
+| [caller_service](caller_service/README.md) | Авторизованные HTTP и WebSocket, поиск организации, управление звонком через AMI, передача звука через AudioSocket и Yandex Speech Realtime. [События](caller_service/docs/EVENTS_ARCHITECTURE.md). |
+| [Asterisk](caller_service/config/asterisk) | SIP, RTP, две служебные линии. Проверка формата номера и разрешённых направлений выполняется перед запуском. |
+| [YDB Serverless](tg_bot/internal/repo/ydb/README.md) | Профили, брони, история, расшифровки, факты с векторами, события и очередь удаления в ru-central1. |
+| [infra/pilot](infra/pilot/README.md) | Один узел K3s в Yandex Cloud. Два пода, три контейнера. Сборку и обновление выполняет [Concierge CI](https://github.com/idkroff/ai-concierge/actions). |
+
+Ветки разработки и pull request проходят проверки без доступа к секретам среды pilot. Поставка происходит при push в доверенную ветку `release/**` либо при явном запуске из `main` с параметром публикации. Один узел допускает перерыв во время обновления. Состояние Terraform и локальные секреты не входят в репозиторий.
+
+## Локальные проверки
+
+В чистой копии с Go 1.26.12, Python 3.11 или новее, Bash, C-компилятором и envsubst выполнить из корня проекта следующую команду.
+
+```bash
+scripts/ci/test.sh
+```
+
+Тесты открывают локальные сокеты. Вызовы с действующими ключами телефонии и облака из этого сценария исключены. [Полный набор проверок CI и сборка Linux](docs/ci.md).
+
+Каталоги `asterisk_caller`, `yandex_realtime`, `infra/terraform` и прежние скрипты публикации сохранены для истории. Для текущей установки используйте только [процедуру пилота](infra/pilot/README.md). Не применяйте старый Terraform state к работающему стенду.

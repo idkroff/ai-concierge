@@ -11,7 +11,7 @@ POST /parse принимает JSON с полем `text`. Ответ содер�
 После `ws.connected` у клиента есть 10 секунд на запуск. Один идентификатор заявки обозначает одно подтверждение и сохраняется при повторной передаче. Формат `[a-zA-Z0-9_-]{8,80}`, например ULID. Ниже приведён пример формата для внутренней линии.
 
 ```json
-{"action":"start_call","request_id":"example-confirmation-01","phone_number":"70000000000","text":"Представься голосовым помощником.","interactive":true}
+{"action":"start_call","request_id":"example-confirmation-01","phone_number":"70000000000","text":"Уточни часы работы.","interactive":true}
 ```
 
 Каждое событие содержит `type`, `timestamp` в UTC, после запуска — `call_id`, а при наличии данных — объект `payload`. Событие `call.started` подтверждает резерв заявки. Организация могла ещё не ответить. Преждевременное закрытие WS отменяет вызов. При потере соединения не повторяйте запуск с новым идентификатором автоматически.
@@ -25,12 +25,14 @@ POST /parse принимает JSON с полем `text`. Ответ содер�
 | asterisk.audiosocket_ready | Абонент ответил и установлено аудиосоединение |
 | yandex.speech_started, yandex.speech_stopped | Границы речи абонента |
 | yandex.input_transcript | text, распознанная реплика абонента |
-| yandex.text_delta, yandex.response_done | Поле text и конец ответа агента. В текущей версии фрагменты собираются внутри сервиса до response.done и передаются боту одной репликой перед yandex.response_done. Озвучивание идёт потоком без ожидания полного текста |
+| yandex.text_delta, yandex.response_done | Поле text и конец ответа агента. В текущей версии фрагменты собираются внутри сервиса до response.done и передаются боту одной репликой перед yandex.response_done. Звук передаётся после проверки законченного текста, последующие аудиофрагменты той же реплики идут потоком |
 | clarification.request | clarification_id и question, ожидание клиента до 30 секунд |
 | clarification.resolved, clarification.timeout | clarification_id, исход уточнения |
 | asterisk.hangup | Закрытие телефонного сеанса |
-| call.ended | reason из farewell, abonent_hangup, no_answer, audiosocket_timeout, timeout, cancelled |
+| call.ended | reason из farewell, abonent_hangup, no_answer, audiosocket_timeout, timeout, cancelled, role_guard, voice_error, conversation_timeout. До ответа для no_answer и audiosocket_timeout передаётся dial_status и при наличии числовой hangup_cause |
 | call.error | message и source. При отказе до принятия заявки нет call_id |
+
+Значение `dial_status` ограничено `progress`, `ringing`, `busy`, `rejected`, `unavailable` и `unknown`. По [контракту DialState](https://docs.asterisk.org/Asterisk_20_Documentation/API_Documentation/AMI_Events/DialState/) PROGRESS и RINGING — разные события. Значение `progress` само по себе не доказывает, что телефон звонил. Нулевой код завершения не доказывает отказ. На набор внешнего номера отводится до 45 с, служебного до 25 с в пределах общего лимита.
 
 Ответ на вопрос передают **по этому же соединению**. Запоздалый ответ с прежним идентификатором не применяется к другому вопросу. Для отмены передают `cancel_call`.
 
