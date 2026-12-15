@@ -25,7 +25,7 @@ POST /parse принимает JSON с полем `text`. Ответ содер�
 | asterisk.audiosocket_ready | Абонент ответил и установлено аудиосоединение |
 | yandex.speech_started, yandex.speech_stopped | Границы речи абонента |
 | yandex.input_transcript | text, распознанная реплика абонента |
-| yandex.text_delta, yandex.response_done | Поле text и конец ответа агента. В текущей версии фрагменты собираются внутри сервиса до response.done и передаются боту одной репликой перед yandex.response_done. Звук передаётся после проверки законченного текста, последующие аудиофрагменты той же реплики идут потоком |
+| yandex.text_delta, yandex.response_done | Поле text и конец ответа агента. В интерактивном режиме сервис ждёт полный результат модели, чтобы не озвучить вопрос, предназначенный клиенту. В обычном режиме после проверки законченного текста остальные фрагменты звука идут потоком |
 | clarification.request | clarification_id и question, ожидание клиента до 30 секунд |
 | clarification.resolved, clarification.timeout | clarification_id, исход уточнения |
 | asterisk.hangup | Закрытие телефонного сеанса |
@@ -35,6 +35,8 @@ POST /parse принимает JSON с полем `text`. Ответ содер�
 Значение `dial_status` ограничено `progress`, `ringing`, `busy`, `rejected`, `unavailable` и `unknown`. По [контракту DialState](https://docs.asterisk.org/Asterisk_20_Documentation/API_Documentation/AMI_Events/DialState/) PROGRESS и RINGING — разные события. Значение `progress` само по себе не доказывает, что телефон звонил. Нулевой код завершения не доказывает отказ. На набор внешнего номера отводится до 45 с, служебного до 25 с в пределах общего лимита.
 
 Ответ на вопрос передают **по этому же соединению**. Запоздалый ответ с прежним идентификатором не применяется к другому вопросу. Для отмены передают `cancel_call`.
+
+Ответ клиента озвучивается через [SpeechKit LiveTTS](https://aistudio.yandex.ru/ru/docs/speechkit/tts/api/tts-v3-rest) голосом Ирины. Используется тот же ключ с правом синтеза. Результат инструмента и переданная реплика добавляются в историю [Realtime](https://aistudio.yandex.ru/ru/docs/ai-studio/realtime/) без генерации продолжения. До начала следующей реплики по телефону дополнительные ответы модели отбрасываются. После 30 секунд ожидания помощник сообщает, что клиент пока не ответил. Ошибка синтеза не вызывает повторного набора.
 
 ```json
 {"action":"clarification.response","call_id":"<call_id>","clarification_id":"<clarification_id>","response":"Завтра"}

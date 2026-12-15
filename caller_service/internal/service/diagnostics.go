@@ -59,7 +59,7 @@ func (m *summary) report(start time.Time, reason string, err error) []byte {
 		}
 	} else {
 		switch err.Error() {
-		case "realtime_setup", "asterisk", "realtime", "greeting", "voice_stream", "invalid_question", "input_overrun", "role_guard", "speech_format", "instructions_update":
+		case "realtime_setup", "asterisk", "realtime", "greeting", "voice_stream", "invalid_question", "input_overrun", "role_guard", "speech_format", "instructions_update", "clarification_audio":
 			m.Result = err.Error()
 		}
 	}

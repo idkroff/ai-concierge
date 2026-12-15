@@ -229,7 +229,7 @@ func (h *Handler) stream(bot *tele.Bot, chat *tele.Chat, msg *tele.Message, s *s
 		case upd.ClarificationQuestion != "":
 			s.clarification = upd.ClarificationID
 			s.deadline = time.Now().Add(29 * time.Second)
-			_, _ = bot.Send(chat, "Вопрос во время звонка\n"+upd.ClarificationQuestion+"\n\nОтветьте в течение 30 секунд.")
+			_, _ = bot.Send(chat, "Вопрос во время звонка\n"+upd.ClarificationQuestion+"\n\nОтветьте в течение 30 секунд. Напишите короткую фразу для собеседника — я озвучу её дословно.")
 		case upd.Notice != "":
 			s.clarification = ""
 			_, _ = bot.Send(chat, upd.Notice)

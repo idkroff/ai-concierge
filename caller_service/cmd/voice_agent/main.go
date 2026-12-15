@@ -41,7 +41,7 @@ func run() error {
 		return err
 	}
 	defer pbx.Close()
-	calls := &service.CallService{Config: cfg, PBX: pbx, RealtimeURL: yandex.URL}
+	calls := &service.CallService{Config: cfg, PBX: pbx, RealtimeURL: yandex.URL, SynthesisURL: yandex.SynthesisURL}
 	resolver := orgsearch.New(cfg.APIKey, cfg.Folder, orgsearch.SitesFromEnv())
 	resolver.Reserve = limits.Search
 	p := parser.New(cfg.APIKey, cfg.Folder, resolver)

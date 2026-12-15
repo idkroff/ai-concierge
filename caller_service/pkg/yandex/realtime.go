@@ -22,11 +22,13 @@ type ToolDefinition struct {
 var askPrincipalTool = ToolDefinition{
 	Type:        "function",
 	Name:        "ask_principal",
-	Description: "Спроси клиента (того, по чьему поручению ты звонишь), когда собеседник запрашивает информацию, которой ты НЕ можешь знать и которая известна только клиенту: число гостей, на чьё имя, дата и время, предпочтения, любые детали брони или заказа. НИКОГДА не выдумывай такие данные — сразу вызывай этот инструмент. Вызывай его молча, не зачитывая вслух. В поле question задай короткий конкретный вопрос клиенту на русском.",
+	Description: "Уточни у клиента в Telegram только то, что сейчас спросил исполнитель по телефону и чего ещё нет в поручении. Время, адрес, цвет и пожелания клиента узнавай у клиента, не у исполнителя. Вызови инструмент молча с одним коротким вопросом на русском. Сервис сам произнесёт ответ клиента собеседнику. Дождись следующей реплики собеседника.",
 	Parameters:  json.RawMessage(`{"type":"object","properties":{"question":{"type":"string","description":"Короткий конкретный вопрос клиенту, напр. 'На сколько человек бронировать?'"}},"required":["question"]}`),
 }
 
 const (
+	voice      = "irina"
+	role       = "neutral"
 	URL        = "wss://ai.api.cloud.yandex.net/v1/realtime/openai"
 	InputRate  = 24000
 	OutputRate = 44100
@@ -87,7 +89,7 @@ func Connect(ctx context.Context, base, key, folder, instructions string, intera
 		"type": "realtime", "instructions": instructions, "output_modalities": []string{"audio"},
 		"audio": map[string]any{
 			"input":  map[string]any{"format": map[string]any{"type": "audio/pcm", "rate": InputRate}, "turn_detection": map[string]any{"type": "server_vad", "threshold": 0.5, "silence_duration_ms": 1000}},
-			"output": map[string]any{"format": map[string]any{"type": "audio/pcm", "rate": OutputRate}, "voice": "irina", "role": "neutral"},
+			"output": map[string]any{"format": map[string]any{"type": "audio/pcm", "rate": OutputRate}, "voice": voice, "role": role},
 		},
 	}
 	if interactive {
@@ -144,11 +146,27 @@ func (c *Client) UpdateInstructions(text string) error {
 	return c.write(map[string]any{"type": "session.update", "session": map[string]string{"type": "realtime", "instructions": text}})
 }
 func (c *Client) Respond() error { return c.write(map[string]string{"type": "response.create"}) }
-func (c *Client) Answer(id, answer string) error {
-	if err := c.write(map[string]any{"type": "conversation.item.create", "item": map[string]string{"type": "function_call_output", "call_id": id, "output": answer}}); err != nil {
+
+// Resolve the tool in conversation history only. The literal reply goes to
+// the phone through Synthesize. A response.create here would give the model
+// an extra turn before the person on the phone has had a chance to speak.
+func (c *Client) Resolve(id, spoken string, timedOut bool) error {
+	output, err := json.Marshal(map[string]any{"relayed_to_callee": spoken, "timed_out": timedOut})
+	if err != nil {
 		return err
 	}
-	return c.Respond()
+	if err := c.write(map[string]any{"type": "conversation.item.create", "item": map[string]string{"type": "function_call_output", "call_id": id, "output": string(output)}}); err != nil {
+		return err
+	}
+	return c.RecordSpoken(spoken)
+}
+
+func (c *Client) RecordSpoken(spoken string) error {
+	// Complete the turn explicitly so the next real question is not interpreted
+	// as a continuation of a still unanswered tool result.
+	return c.write(map[string]any{"type": "conversation.item.create", "item": map[string]any{
+		"type": "message", "role": "assistant", "content": []map[string]string{{"type": "output_text", "text": spoken}},
+	}})
 }
 func (c *Client) Close() { c.conn.Close() }
 

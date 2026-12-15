@@ -108,3 +108,18 @@ func TestChangeDoesNotRequestAnotherTable(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectRequestKeepsIntent(t *testing.T) {
+	for text, want := range map[string]string{
+		"позвони и попроси привезти шарики":               "Клиент просит привезти шарики.",
+		"Попроси выслать счёт." + customerField + "Анна.": "Клиент просит выслать счёт.",
+		"Позвони и спроси, когда можно приехать":          "",
+		"Попроси перенести и уточни цену":                 "",
+		"Попроси уточнить, когда можно приехать?":         "",
+		"Забронируй столик на двоих.":                     "",
+	} {
+		if got := DirectRequest(text); got != want {
+			t.Errorf("%q => %q", text, got)
+		}
+	}
+}

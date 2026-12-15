@@ -105,6 +105,18 @@ func mockAMI(l net.Listener, audioAddr string) error {
 }
 
 func mockRealtime(w http.ResponseWriter, r *http.Request) error {
+	if r.Method == http.MethodPost && r.URL.Path == "/speech" {
+		var input struct {
+			Text, Model string
+			Hints       []map[string]string
+		}
+		if r.Header.Get("Authorization") != "Api-Key test" || r.Header.Get("x-data-logging-enabled") != "false" || json.NewDecoder(r.Body).Decode(&input) != nil || input.Text != "Завтра." || input.Model != "livetts" || len(input.Hints) != 2 || input.Hints[0]["voice"] != "irina" || input.Hints[1]["role"] != "neutral" {
+			w.WriteHeader(http.StatusBadRequest)
+			return fmt.Errorf("wrong literal reply or voice")
+		}
+		fmt.Fprintln(w, `{"result":{"audioChunk":null,"textChunk":{"text":"Завтра."}}}`)
+		return json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"audioChunk": map[string]any{"data": bytes.Repeat([]byte{0x11, 0x33}, 1764)}}})
+	}
 	if r.URL.Query().Get("model") != "gpt://demo/speech-realtime-max-tts-live/latest" || r.Header.Get("Authorization") != "Api-Key test" {
 		return fmt.Errorf("invalid model or headers")
 	}
@@ -165,7 +177,7 @@ func mockRealtime(w http.ResponseWriter, r *http.Request) error {
 			break
 		}
 	}
-	if e != nil || !bytes.Contains(b, []byte("Завтра")) {
+	if e != nil || !bytes.Contains(b, []byte("Завтра")) || !bytes.Contains(b, []byte("function_call_output")) {
 		return fmt.Errorf("missing clarification %v", e)
 	}
 	for {
@@ -174,9 +186,21 @@ func mockRealtime(w http.ResponseWriter, r *http.Request) error {
 			break
 		}
 	}
-	if e != nil || !bytes.Contains(b, []byte("response.create")) {
-		return fmt.Errorf("missing continued turn %v", e)
+	if e != nil || !bytes.Contains(b, []byte("assistant")) || !bytes.Contains(b, []byte("Завтра.")) {
+		return fmt.Errorf("missing completed relay")
 	}
+	// No response.create on the dialogue socket after a clarification. An
+	// unsolicited reply must not be heard or appear in the Telegram log.
+	_, b, e = c.ReadMessage()
+	if e != nil || !bytes.Contains(b, []byte("input_audio_buffer.append")) {
+		return fmt.Errorf("agent continued before new caller input: %v", e)
+	}
+	send(`{"type":"response.created"}`)
+	send(`{"type":"response.output_text.done","text":"А во сколько именно?"}`)
+	send(`{"type":"response.done"}`)
+	send(`{"type":"input_audio_buffer.speech_started"}`)
+	send(`{"type":"input_audio_buffer.speech_stopped"}`)
+	send(`{"type":"conversation.item.input_audio_transcription.completed","transcript":"Хорошо, до свидания."}`)
 	send(`{"type":"response.output_text.delta","delta":"До "}`)
 	send(`{"type":"response.output_audio_transcript.delta","delta":"До свидания."}`)
 	send(`{"type":"response.output_text.delta","delta":"свидания."}`)
@@ -202,7 +226,7 @@ func TestVoiceLoopback(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer pbx.Close()
-	peer := make(chan error, 2)
+	peer := make(chan error, 3)
 	go func() { peer <- mockAMI(ami, pbx.AudioAddress()) }()
 	ai := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { peer <- mockRealtime(w, r) }))
 	defer ai.Close()
@@ -213,7 +237,7 @@ func TestVoiceLoopback(t *testing.T) {
 	}
 	defer g.Close()
 	cfg := &models.AppConfig{Folder: "demo", APIKey: "test", Limits: limits}
-	runner := &service.CallService{Config: cfg, PBX: pbx, RealtimeURL: "ws" + strings.TrimPrefix(ai.URL, "http")}
+	runner := &service.CallService{Config: cfg, PBX: pbx, RealtimeURL: "ws" + strings.TrimPrefix(ai.URL, "http"), SynthesisURL: ai.URL + "/speech"}
 	h := &WSHandler{Budget: g, Service: runner}
 	token := strings.Repeat("x", 32)
 	srv := httptest.NewServer(Authorized(token, http.HandlerFunc(h.ServeWS)))
@@ -262,10 +286,10 @@ func TestVoiceLoopback(t *testing.T) {
 			reason = p["reason"]
 		}
 	}
-	if text != "До свидания." || reason != "farewell" || seen[events.YandexInputTranscript] != 1 || seen[events.ClarificationResolved] != 1 {
+	if text != "Завтра.До свидания." || reason != "farewell" || seen[events.YandexInputTranscript] != 2 || seen[events.ClarificationResolved] != 1 {
 		t.Fatal(text, reason, seen)
 	}
-	for range 2 {
+	for range 3 {
 		select {
 		case e := <-peer:
 			if e != nil {

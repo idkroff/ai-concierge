@@ -181,7 +181,7 @@ func (h *Handler) handle(c tele.Context) error {
 		if time.Now().After(s.deadline) || s.call.Respond == nil || s.call.Respond(key, text) != nil {
 			return c.Send("Не удалось передать ответ. Возможно, время уточнения истекло.")
 		}
-		return c.Send("Передал ваш ответ.")
+		return c.Send("Передал ваш ответ на озвучивание.")
 	}
 	timeout := h.cfg.YDBTimeout
 	if timeout <= 0 {
